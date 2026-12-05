@@ -2549,5 +2549,176 @@
       "Package Contains": "1 Kurta, 1 Pant",
       "Net Quantity": "1"
     }
+  },
+  "N-Kasturi Sky": {
+    "design_code": "N-Kasturi Sky",
+    "title_core": "Blue Rayon Slub Embroidered Ethnic Motifs Kurti with Pant",
+    "fabric": "Rayon",
+    "top_pattern": "Embroidered",
+    "print_type": "Ethnic Motifs",
+    "neck": "Round Neck",
+    "sleeve_length": "Three-Quarter Sleeves",
+    "shape": "Straight",
+    "top_length": "Knee Length",
+    "weave": "Regular",
+    "wash_care": "Hand Wash",
+    "occasion": "Casual",
+    "mrp": 2999,
+    "selling_price": 1999,
+    "hsn": "62114210",
+    "package_contains": "1 Kurta, 1 Pant",
+    "sizes": [
+      "S",
+      "M",
+      "L",
+      "XL",
+      "2XL"
+    ],
+    "description": "Elevate your everyday ethnic wardrobe with this stunning blue rayon slub kurti set featuring intricate Kashmiri thread work. The straight-cut kurti is highlighted by gorgeous floral embroidery along the round neckline, full sleeves, and hemline borders. Paired with matching comfortable pants that complete the ethnic look effortlessly. Crafted from soft rayon fabric, it ensures breathable comfort throughout the day.",
+    "bullet_points": [
+      "Made from breathable and soft rayon slub fabric for all-day comfort",
+      "Features exquisite Kashmiri floral embroidery on the neckline, sleeves, and hemline",
+      "Classic round neck with three-quarter sleeves and a straight silhouette",
+      "Includes a matching pant with detailed border work to complete the ensemble",
+      "Ideal for casual outings, daily wear, and festive gatherings"
+    ],
+    "field_confidences": {
+      "fabric": {
+        "confidence": 0.95,
+        "reason": "Texture and drape are consistent with rayon slub as verified visually and mentioned in notes."
+      },
+      "top_pattern": {
+        "confidence": 0.98,
+        "reason": "Clear raised embroidery work is visible on the neckline, sleeves, and hem."
+      },
+      "neck": {
+        "confidence": 0.9,
+        "reason": "The neckline is a round cut with a slight slit/keyhole accent, falling under round neck."
+      },
+      "sleeve_length": {
+        "confidence": 0.98,
+        "reason": "Sleeves visibly extend past the elbow, reaching three-quarter length."
+      },
+      "shape": {
+        "confidence": 0.98,
+        "reason": "The kurti has a straight silhouette with side slits."
+      },
+      "print_type": {
+        "confidence": 0.95,
+        "reason": "The embroidered patterns feature distinct traditional ethnic floral motifs."
+      },
+      "top_length": {
+        "confidence": 0.95,
+        "reason": "The hem falls right around the knee area."
+      },
+      "package_contains": {
+        "confidence": 0.98,
+        "reason": "Both the kurta and matching pants are clearly visible on the model."
+      },
+      "occasion": {
+        "confidence": 0.9,
+        "reason": "Styling and fabric suitability point towards casual everyday or semi-casual wear."
+      }
+    },
+    "net_qty": 1,
+    "measurements": {
+      "S": {
+        "Across Shoulder": 14.0,
+        "Bust": 36.0,
+        "Chest": 36.0,
+        "Front Length": 29.0,
+        "Hips": 34.0,
+        "Waist": 30.0,
+        "Inseam Length": 25.0
+      },
+      "M": {
+        "Across Shoulder": 14.5,
+        "Bust": 38.0,
+        "Chest": 38.0,
+        "Front Length": 29.0,
+        "Hips": 36.0,
+        "Waist": 32.0,
+        "Inseam Length": 24.8
+      },
+      "L": {
+        "Across Shoulder": 15.0,
+        "Bust": 40.0,
+        "Chest": 40.0,
+        "Front Length": 29.0,
+        "Hips": 38.0,
+        "Waist": 34.0,
+        "Inseam Length": 24.3
+      },
+      "XL": {
+        "Across Shoulder": 15.5,
+        "Bust": 42.0,
+        "Chest": 42.0,
+        "Front Length": 29.0,
+        "Hips": 40.0,
+        "Waist": 36.0,
+        "Inseam Length": 23.8
+      },
+      "2XL": {
+        "Across Shoulder": 16.0,
+        "Bust": 44.0,
+        "Chest": 44.0,
+        "Front Length": 29.0,
+        "Hips": 42.0,
+        "Waist": 38.0,
+        "Inseam Length": 22.0
+      }
+    },
+    "color_variants": [
+      {
+        "color_name": "Blue",
+        "color_map": "Blue",
+        "images": []
+      }
+    ],
+    "amazon_overrides": {},
+    "myntra_overrides": {
+      "vendorArticleNumber": "PERVAS Blue Rayon Slub Embroidered Ethnic Motifs Kurti with Pant",
+      "vendorArticleName": "PERVAS Blue Rayon Slub Embroidered Ethnic Motifs Kurti with Pant",
+      "Manufacturer Name and Address with Pincode": "Pervas, 2087, The Palladium Mall, Yogi Chowk, Surat, Gujarat - 395010",
+      "Packer Name and Address with Pincode": "Pervas, 2087, The Palladium Mall, Yogi Chowk, Surat, Gujarat - 395010",
+      "Country Of Origin": "India",
+      "Country Of Origin2": "India",
+      "Country Of Origin3": "India",
+      "Country Of Origin4": "India",
+      "Country Of Origin5": "India",
+      "is Standard Size present on Label": "Yes",
+      "HSN": "62114210",
+      "MRP": "2999",
+      "ISP": "1999",
+      "AgeGroup": "Adults-Women",
+      "FashionType": "Fashion",
+      "Usage": "Casual",
+      "Year": "2026",
+      "Product Details": "Elevate your everyday ethnic wardrobe with this stunning blue rayon slub kurti set featuring intricate Kashmiri thread work. The straight-cut kurti is highlighted by gorgeous floral embroidery along the round neckline, full sleeves, and hemline borders. Paired with matching comfortable pants that complete the ethnic look effortlessly. Crafted from soft rayon fabric, it ensures breathable comfort throughout the day.",
+      "styleNote": "Step into elegance with this mesmerizing Kurta set by PERVAS. Whether you are heading to a family dinner or a festive celebration, the lush Rayon fabric creates a look that is both traditional and trendy. The Round Neck neckline adds a touch of modern grace, while the flattering silhouette ensures you stay comfortable all day long. Pair this ensemble with oxidized jewelry and block heels for a complete festive look.",
+      "materialCareDescription": "Hand Wash",
+      "productDisplayName": "PERVAS Blue Rayon Slub Embroidered Ethnic Motifs Kurti with Pant",
+      "Bottom Type": "Trousers",
+      "Top Pattern": "Embroidered",
+      "Top Fabric": "Viscose Rayon",
+      "Top Length": "Knee Length",
+      "Top Shape": "Straight",
+      "Neck": "Round Neck",
+      "Sleeve Length": "Three-Quarter Sleeves",
+      "Bottom Fabric": "Viscose Rayon",
+      "Bottom Pattern": "Embroidered",
+      "Waistband": "Elasticated",
+      "Print or Pattern Type": "Ethnic Motifs",
+      "Ornamentation": "Thread Work",
+      "Weave Pattern": "Regular",
+      "Wash Care": "Hand Wash",
+      "Stitch": "Ready to Wear",
+      "Add-Ons": "NA",
+      "Number of Pockets": "NA",
+      "Number of Items": "1",
+      "Net Quantity Unit": "Piece",
+      "Package Contains": "1 Kurta, 1 Pant",
+      "Net Quantity": "1"
+    }
   }
 }
