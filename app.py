@@ -1,4 +1,5 @@
 import base64
+import copy
 import datetime
 import io
 import json
@@ -9,6 +10,7 @@ import rarfile
 import openpyxl
 import pandas as pd
 from PIL import Image
+from pydantic import BaseModel, Field
 from rapidfuzz import fuzz, process
 import requests
 import streamlit as st
@@ -17,7 +19,65 @@ from google.genai import types
 
 DB_FILE = "catalog_db.json"
 
-st.set_page_config(page_title="Apparel Multi-Marketplace Hub V2 (AI-Powered)", layout="wide")
+st.set_page_config(page_title="Apparel Multi-Marketplace Hub V3 (AI-Powered)", layout="wide")
+
+
+# ==============================================================================
+# PYDANTIC SCHEMAS FOR STRUCTURED AI OUTPUT & 2-PASS VERIFICATION
+# ==============================================================================
+class ColorVariantAI(BaseModel):
+    color_name: str = Field(description="Specific color name from allowed colors list, e.g., Navy Blue, Maroon, Mustard")
+    color_map: str = Field(description="Standard Amazon color map bucket, e.g., Blue, Red, Yellow")
+
+
+class OverridePair(BaseModel):
+    column_name: str = Field(description="Exact column header name from the marketplace template")
+    value: str = Field(description="Prefilled value matching allowed options or free text")
+
+
+class FieldConfidence(BaseModel):
+    field_name: str = Field(description="Field name: fabric, top_pattern, print_type, neck, sleeve_length, shape, top_length, weave, wash_care, occasion, package_contains, mrp, selling_price")
+    confidence: float = Field(description="Confidence score between 0.0 and 1.0")
+    reason: str = Field(description="Short visual or text reason for this confidence score")
+
+
+class Pass1ExtractionSchema(BaseModel):
+    design_code: str = Field(description="SKU or Design code extracted from text notes or archive filename")
+    title_core: str = Field(description="Unique, SEO-rich core product title without brand name (e.g., 'Floral Cotton Embroidered Kurta Set with Pants')")
+    fabric: str
+    top_pattern: str
+    print_type: str
+    neck: str
+    sleeve_length: str
+    shape: str
+    top_length: str
+    weave: str
+    wash_care: str
+    occasion: str
+    mrp: int = Field(default=3999)
+    selling_price: int = Field(default=1499)
+    hsn: str = Field(default="62114210")
+    package_contains: str
+    sizes: list[str] = Field(default_factory=lambda: ["M", "L", "XL", "2XL", "3XL"])
+    description: str = Field(description="Unique, conversion-focused 4-5 sentence product description tailored specifically to this garment's visual details")
+    bullet_points: list[str] = Field(description="4 to 5 unique, compelling Amazon feature-benefit bullet points specific to this style")
+    detected_colors: list[ColorVariantAI]
+    field_confidences: list[FieldConfidence]
+    amazon_overrides: list[OverridePair] = Field(default_factory=list)
+    myntra_overrides: list[OverridePair] = Field(default_factory=list)
+
+
+class Pass2VerificationCorrection(BaseModel):
+    field_name: str = Field(description="Core field name being verified or corrected")
+    verified_value: str = Field(description="Verified or corrected value after close visual inspection")
+    confidence: float = Field(description="Updated confidence score between 0.0 and 1.0")
+    verification_note: str = Field(description="Explanation of why the value was confirmed or changed based on the garment photos")
+
+
+class Pass2VerificationSchema(BaseModel):
+    verification_summary: str = Field(description="1-2 sentence summary of the visual verification pass")
+    corrections_and_confidences: list[Pass2VerificationCorrection]
+    refined_title_core: str = Field(description="Refined title_core incorporating any visual corrections")
 
 
 # ==============================================================================
@@ -33,6 +93,32 @@ def get_github_headers():
     return None
 
 
+DEFAULT_BULLETS = [
+    "1. Elegant Design: Features sophisticated embroidery and styling for everyday and festive elegance.",
+    "2. Soft & Breathable Fabric: Crafted from lightweight fabric offering all-day comfort.",
+    "3. Versatile Occasion: Ideal for casual outings, office wear, family gatherings, and celebrations.",
+    "4. Easy Care & Lasting Style: Durable stitching and long-lasting fabric quality.",
+]
+
+# Exact SEO-researched Generic Keywords from original app.py
+SEO_RESEARCHED_GENERIC_KEYWORDS = (
+    "two piece suit set coord dress stylish co ord sets cord coords dresses a line neck ords "
+    "long salwar trendy new printed latest design traditional suits ladies daily rayon festive "
+    "kutis indian kutties v kurthi fashion mul weddings floral print"
+)
+
+
+def build_default_myntra_style_note(brand: str, raw_fabric: str, neck: str) -> str:
+    """Exact SEO-researched Myntra styleNote template from original app.py."""
+    return (
+        f"Step into elegance with this mesmerizing Kurta set by {brand}. "
+        f"Whether you are heading to a family dinner or a festive celebration, the lush {raw_fabric} fabric "
+        f"creates a look that is both traditional and trendy. The {neck or 'classic'} neckline adds a touch of modern grace, "
+        f"while the flattering silhouette ensures you stay comfortable all day long. "
+        f"Pair this ensemble with oxidized jewelry and block heels for a complete festive look."
+    )
+
+
 def normalize_db_records(data):
     for k, v in data.items():
         if "color_variants" not in v:
@@ -45,12 +131,15 @@ def normalize_db_records(data):
             ]
         if "top_length" not in v:
             v["top_length"] = "Knee Length"
+        if "bullet_points" not in v or not isinstance(v["bullet_points"], list) or not v["bullet_points"]:
+            v["bullet_points"] = list(DEFAULT_BULLETS)
+        if "field_confidences" not in v or not isinstance(v["field_confidences"], dict):
+            v["field_confidences"] = {}
         if "amazon_overrides" not in v:
             v["amazon_overrides"] = {}
         if "myntra_overrides" not in v:
             v["myntra_overrides"] = {}
 
-        # FIX: purge garbage values saved earlier by the INDIRECT-formula dropdown bug
         for ovr_key in ("amazon_overrides", "myntra_overrides"):
             v[ovr_key] = {
                 k2: val
@@ -103,7 +192,7 @@ def save_db(data):
             content_b64 = base64.b64encode(content_str.encode("utf-8")).decode("utf-8")
 
             payload = {
-                "message": "Auto-sync catalog update from Streamlit Hub V2",
+                "message": "Auto-sync catalog update from Streamlit Hub V3",
                 "content": content_b64,
                 "branch": branch,
             }
@@ -220,22 +309,21 @@ DROPDOWNS = {
     ],
 }
 
+BLANK_MARKER = "__BLANK__"
+BLANK_LABEL = "⛔ Leave blank"
+CUSTOM_LABEL = "✏️ Custom value..."
+BLANK_TEXT = "[blank]"
 
-# Special choices available on every Amazon / Myntra template field
-BLANK_MARKER = "__BLANK__"            # stored in the DB when a field is forced empty
-BLANK_LABEL = "⛔ Leave blank"        # dropdown choice that forces an empty cell
-CUSTOM_LABEL = "✏️ Custom value..."   # dropdown choice that lets you type any value
-BLANK_TEXT = "[blank]"                # type this in a free-text field to force an empty cell
+LOW_CONFIDENCE_THRESHOLD = 0.80
 
 
 # ==============================================================================
-# V2 ENGINE: DYNAMIC TEMPLATE INTROSPECTION & DROPDOWN EXTRACTOR
+# DYNAMIC TEMPLATE INTROSPECTION & DROPDOWN EXTRACTOR
 # ==============================================================================
 def _cells_from_range(ws, rng):
-    """Returns non-empty cell values from a range. Handles single cells like $F$4."""
     rng = rng.replace("$", "")
     got = ws[rng]
-    if not isinstance(got, tuple):  # single cell -> openpyxl returns a Cell, not a tuple
+    if not isinstance(got, tuple):
         got = ((got,),)
     out = []
     for row in got:
@@ -246,11 +334,10 @@ def _cells_from_range(ws, rng):
 
 
 def _values_from_reference(wb, ref):
-    """Resolves a defined name or 'Sheet'!$A$1:$A$9 reference into a list of values."""
     ref = str(ref).strip()
     if ref.startswith("="):
         ref = ref[1:]
-    if ref in wb.defined_names:  # named range -> real range
+    if ref in wb.defined_names:
         ref = wb.defined_names[ref].attr_text
     if "!" not in ref:
         return []
@@ -266,25 +353,15 @@ def _values_from_reference(wb, ref):
 
 
 def resolve_excel_range(wb, formula_str, product_type="KURTA"):
-    """
-    Turns a data-validation formula into a list of dropdown options.
-    Supports:
-      1) inline lists wrapped in quotes:   "A,B,C"
-      2) Amazon dependent dropdowns:       INDIRECT(<product type cell> & "attr_name...")
-         (resolved by substituting the product type, e.g. KURTA + "stylemarketplace_id...")
-      3) named ranges and Sheet!A1:A9 ranges
-    """
     if not formula_str:
         return []
     f = str(formula_str).strip()
     if f.startswith("="):
         f = f[1:]
 
-    # 1) Inline literal list — ONLY when wrapped in quotes
     if f.startswith('"') and f.endswith('"'):
         return [o.strip() for o in f[1:-1].split(",") if o.strip()]
 
-    # 2) Amazon INDIRECT(...) dependent dropdown
     if f.upper().startswith("INDIRECT("):
         m = re.search(r'&\s*"([^"]+)"\s*\)\s*$', f)
         if not m:
@@ -294,7 +371,6 @@ def resolve_excel_range(wb, formula_str, product_type="KURTA"):
             pt = "_" + pt
         return _values_from_reference(wb, pt + m.group(1))
 
-    # 3) Named range / plain sheet range
     return _values_from_reference(wb, f)
 
 
@@ -362,8 +438,6 @@ def parse_marketplace_template(uploaded_file, platform="Amazon"):
 
 
 def snap_to_valid_option(target_val: str, options: list) -> str:
-    """Snaps any string value to the exact or closest matching option in `options`.
-    Returns "" (blank) when nothing is a reasonable match — never a random first option."""
     if target_val is None or str(target_val).strip() == "":
         return ""
     target_str = str(target_val).strip()
@@ -395,10 +469,6 @@ def match_value_to_list(val: str, options: list, default_val: str = "") -> str:
 # ONE-WAY REACTIVE CASCADE: CORE ATTRIBUTES -> AMAZON & MYNTRA TABS
 # ==============================================================================
 def compute_baseline_template_maps(core_dict):
-    """
-    Computes the full baseline dictionary for BOTH Amazon and Myntra templates
-    from the current Core Attributes dictionary.
-    """
     d_code = core_dict.get("design_code", "NewStyle")
     t_core = core_dict.get("title_core", "Floral Cotton Embroidered Kurta Set with Pants")
     raw_fab = core_dict.get("fabric", "Pure Cotton")
@@ -443,7 +513,7 @@ def compute_baseline_template_maps(core_dict):
         "Manufacturer Contact Information": brand_email,
         "Packer Contact Information": brand_email,
         "Product Description": desc,
-        "Generic Keywords": "two piece suit set coord dress stylish co ord sets cord coords dresses a line neck ords long salwar trendy new printed latest design traditional suits ladies daily rayon festive kutis indian kutties v kurthi fashion mul weddings floral print",
+        "Generic Keywords": SEO_RESEARCHED_GENERIC_KEYWORDS,
         "Lifestyle": "Casual" if occ in ["Casual", "Daily", "Work"] else "Ethnic",
         "Style": shp,
         "Fit Type": "Regular",
@@ -511,6 +581,7 @@ def compute_baseline_template_maps(core_dict):
         "Usage": "Ethnic" if occ in ["Festive", "Wedding", "Party"] else "Casual",
         "Year": str(datetime.datetime.now().year),
         "Product Details": desc,
+        "styleNote": build_default_myntra_style_note(brand, raw_fab, nck),
         "materialCareDescription": wsh,
         "Top Fabric": raw_fab,
         "Top Pattern": pat,
@@ -539,13 +610,6 @@ def compute_baseline_template_maps(core_dict):
 
 
 def set_template_widget_value(platform_prefix, field_name, raw_value, schema_dict, allow_custom=False):
-    """
-    Sets the Streamlit session_state key for an Amazon or Myntra field.
-    - Dropdown fields snap to the closest valid option (or blank if no good match).
-    - allow_custom=True (used for values saved by the user) keeps off-list values
-      by selecting the 'Custom value...' choice instead of snapping them.
-    - BLANK_MARKER selects 'Leave blank'.
-    """
     w_key = f"{platform_prefix}_gran_{field_name}"
     cust_key = w_key + "__custom"
     meta = schema_dict.get(field_name, {})
@@ -572,12 +636,6 @@ def set_template_widget_value(platform_prefix, field_name, raw_value, schema_dic
 
 
 def render_template_field(col_ui, platform_prefix, icon, fname, fmeta):
-    """
-    Renders one template field and returns the value to save:
-      ""            -> auto (use the app's default / AI value)
-      BLANK_MARKER  -> force the cell to stay empty
-      any text      -> dropdown value or a custom off-list value
-    """
     w_key = f"{platform_prefix}_gran_{fname}"
     cust_key = w_key + "__custom"
     opts = fmeta.get("options", [])
@@ -609,10 +667,14 @@ def render_template_field(col_ui, platform_prefix, icon, fname, fmeta):
 
 
 def get_current_core_values():
-    """Reads the current live values of Tab 1 (Core Attributes) from st.session_state."""
     def resolve_custom(sel_key, cust_key, default_v):
         sel = st.session_state.get(sel_key, default_v)
         return st.session_state.get(cust_key, default_v) if sel == "Other / Custom..." else sel
+
+    raw_bullets = st.session_state.get("core_bullets_text", "\n".join(DEFAULT_BULLETS))
+    bullets_list = [b.strip() for b in str(raw_bullets).splitlines() if b.strip()]
+    if not bullets_list:
+        bullets_list = list(DEFAULT_BULLETS)
 
     return {
         "design_code": st.session_state.get("core_design_code", "NewStyle"),
@@ -633,14 +695,12 @@ def get_current_core_values():
         "package_contains": resolve_custom("core_pkg_sel", "core_pkg_cust", "1 Kurta, 1 Pant"),
         "sizes": st.session_state.get("core_sizes", ["M", "L", "XL", "2XL", "3XL"]),
         "description": st.session_state.get("core_desc", AMAZON_EXACT_DESCRIPTION),
+        "bullet_points": bullets_list,
+        "field_confidences": st.session_state.get("active_field_confidences", {}),
     }
 
 
 def sync_all_core_to_templates(amz_schema, myn_schema, ai_amz_ovr=None, ai_myn_ovr=None, trust_custom=False):
-    """
-    Pushes ALL Core Attributes + Baseline Rules + AI Overrides into the
-    Amazon and Myntra template widget states.
-    """
     core_now = get_current_core_values()
     amz_base, myn_base = compute_baseline_template_maps(core_now)
     amz_ovr_keys = set(ai_amz_ovr.keys()) if (trust_custom and ai_amz_ovr) else set()
@@ -655,6 +715,11 @@ def sync_all_core_to_templates(amz_schema, myn_schema, ai_amz_ovr=None, ai_myn_o
         for k, v in ai_myn_ovr.items():
             if v is not None and str(v).strip() != "":
                 myn_base[k] = v
+
+    # Lock Generic Keywords and styleNote to the SEO-researched defaults unless manually overridden by user in DB
+    if not trust_custom:
+        amz_base["Generic Keywords"] = SEO_RESEARCHED_GENERIC_KEYWORDS
+        myn_base["styleNote"] = build_default_myntra_style_note("PERVAS", core_now.get("fabric", "Pure Cotton"), core_now.get("neck", "V-Neck"))
 
     for fname in amz_schema.keys():
         val_to_set = amz_base.get(fname, None)
@@ -676,11 +741,6 @@ def sync_all_core_to_templates(amz_schema, myn_schema, ai_amz_ovr=None, ai_myn_o
 
 
 def on_core_field_change(core_field_name):
-    """
-    One-Way Reactive Callback: Triggered whenever the user edits ANY single field in Tab 1 (Core Attributes).
-    Immediately updates the dependent Amazon and Myntra fields in Tabs 2 & 3,
-    without touching unrelated manual edits in Tabs 2 & 3!
-    """
     amz_schema = st.session_state.get("amz_schema", {})
     myn_schema = st.session_state.get("myn_schema", {})
     core_now = get_current_core_values()
@@ -707,10 +767,10 @@ def on_core_field_change(core_field_name):
 
     CORE_TO_MYN_MAP = {
         "title_core": ["vendorArticleName", "productDisplayName"],
-        "fabric": ["Top Fabric", "Bottom Fabric"],
+        "fabric": ["Top Fabric", "Bottom Fabric", "styleNote"],
         "top_pattern": ["Top Pattern", "Bottom Pattern"],
         "print_type": ["Print or Pattern Type"],
-        "neck": ["Neck"],
+        "neck": ["Neck", "styleNote"],
         "sleeve_length": ["Sleeve Length"],
         "shape": ["Top Shape"],
         "top_length": ["Top Length"],
@@ -738,7 +798,6 @@ def on_core_field_change(core_field_name):
 
 
 def load_record_into_session_state(record, amz_schema, myn_schema, from_db=False):
-    """Initializes all Tab 1, Tab 2, and Tab 3 widget keys in st.session_state."""
     st.session_state["core_design_code"] = record.get("design_code", "NewStyle")
     st.session_state["core_title_core"] = record.get("title_core", "Floral Cotton Embroidered Kurta Set with Pants")
     st.session_state["core_fabric_sel"] = match_value_to_list(record.get("fabric", "Pure Cotton"), DROPDOWNS["fabrics"], "Pure Cotton")
@@ -759,6 +818,29 @@ def load_record_into_session_state(record, amz_schema, myn_schema, from_db=False
     st.session_state["core_sizes"] = [s for s in record.get("sizes", ["M", "L", "XL", "2XL", "3XL"]) if s in valid_sz] or ["M", "L", "XL", "2XL"]
     st.session_state["core_desc"] = record.get("description", AMAZON_EXACT_DESCRIPTION)
 
+    bullets = record.get("bullet_points", DEFAULT_BULLETS)
+    if isinstance(bullets, list):
+        st.session_state["core_bullets_text"] = "\n".join(bullets)
+    else:
+        st.session_state["core_bullets_text"] = str(bullets)
+
+    st.session_state["active_field_confidences"] = record.get("field_confidences", {})
+    st.session_state["active_verification_summary"] = record.get("verification_summary", "")
+
+    c_vars = record.get("color_variants", [{"color_name": "White", "color_map": "White", "images": []}])
+    st.session_state["temp_colors"] = [
+        {
+            "color_name": c.get("color_name", "White"),
+            "color_map": c.get("color_map", "White"),
+            "images": "\n".join(c.get("images", [])) if isinstance(c.get("images"), list) else str(c.get("images", "")),
+        }
+        for c in c_vars
+    ]
+    for idx_c, c_var in enumerate(st.session_state["temp_colors"]):
+        st.session_state[f"cname_{idx_c}"] = match_value_to_list(c_var["color_name"], DROPDOWNS["colors"], "White")
+        st.session_state[f"cmap_{idx_c}"] = match_value_to_list(c_var["color_map"], DROPDOWNS["amazon_color_maps"], "White")
+        st.session_state[f"cimg_{idx_c}"] = c_var["images"]
+
     sync_all_core_to_templates(
         amz_schema,
         myn_schema,
@@ -769,7 +851,7 @@ def load_record_into_session_state(record, amz_schema, myn_schema, from_db=False
 
 
 # ==============================================================================
-# V2 ENGINE: ZIP/RAR ARCHIVE EXTRACTOR & GEMINI AI MULTIMODAL ANALYZER
+# V3 ENGINE: ZIP/RAR ARCHIVE EXTRACTOR + 2-PASS STRUCTURED GEMINI AI
 # ==============================================================================
 def extract_archive(uploaded_archive):
     texts = []
@@ -799,7 +881,12 @@ def extract_archive(uploaded_archive):
     return "\n\n".join(texts), images
 
 
-def run_gemini_archive_analysis(api_key, model_name, raw_text, images, amz_schema, myn_schema, archive_name=""):
+def run_gemini_two_pass_analysis(api_key, model_name, raw_text, images, amz_schema, myn_schema, archive_name=""):
+    """
+    Pass 1: Structured Pydantic extraction + unique per-style title, bullets, and description.
+    Pass 2: Visual verification pass checking garment photos against Pass 1 choices and calibrating confidence scores.
+    (Note: Generic Keywords and Myntra styleNote remain locked to the user's SEO-researched defaults.)
+    """
     client = genai.Client(api_key=api_key)
 
     compressed_imgs = []
@@ -809,17 +896,19 @@ def run_gemini_archive_analysis(api_key, model_name, raw_text, images, amz_schem
         compressed_imgs.append(im_copy)
 
     amz_fields_spec = {
-        k: (v["options"][:60] if v["options"] else "Free Text")
-        for k, v in amz_schema.items()
+        k: (v["options"][:40] if v["options"] else "Free Text")
+        for k, v in list(amz_schema.items())[:80]
+        if k not in ("Generic Keywords",)
     }
     myn_fields_spec = {
-        k: (v["options"][:60] if v["options"] else "Free Text")
-        for k, v in myn_schema.items()
+        k: (v["options"][:40] if v["options"] else "Free Text")
+        for k, v in list(myn_schema.items())[:80]
+        if k not in ("styleNote",)
     }
 
-    prompt = f"""
-    You are an expert Indian ethnic wear catalog manager for Amazon.in and Myntra.
-    Analyze the attached product images and the raw text notes from the archive '{archive_name}'.
+    pass1_prompt = f"""
+    You are an expert Indian ethnic wear catalog manager & e-commerce copywriter for Amazon.in and Myntra.
+    Analyze the attached product images and raw text notes from the archive '{archive_name}'.
 
     RAW TEXT NOTES FROM ARCHIVE:
     {raw_text if raw_text else "No text file found. Infer all details from the archive name and product images."}
@@ -840,96 +929,248 @@ def run_gemini_archive_analysis(api_key, model_name, raw_text, images, amz_schem
     - amazon_color_maps: {DROPDOWNS['amazon_color_maps']}
 
     AMAZON TEMPLATE FIELDS & ALLOWED DROPDOWNS:
-    {json.dumps(amz_fields_spec) if amz_fields_spec else "No custom Amazon template loaded yet."}
+    {json.dumps(amz_fields_spec) if amz_fields_spec else "No custom Amazon template loaded."}
 
     MYNTRA TEMPLATE FIELDS & ALLOWED DROPDOWNS:
-    {json.dumps(myn_fields_spec) if myn_fields_spec else "No custom Myntra template loaded yet."}
+    {json.dumps(myn_fields_spec) if myn_fields_spec else "No custom Myntra template loaded."}
 
     CRITICAL INSTRUCTIONS:
-    1. Extract 'design_code' from SKU/Design name in text or archive filename (capitalize nicely, e.g., 'Bansari').
-    2. Identify ALL distinct color variants shown across the uploaded images (e.g., if 5 photos show 5 different colors, list all 5 in 'detected_colors').
-    3. Parse size range (e.g., 'M to XXXL' -> ["M", "L", "XL", "2XL", "3XL"]). Note: If 'Price' in notes is wholesale/cost price (like 350), set 'selling_price' to a realistic retail price or that number, and 'mrp' to 3999.
-    4. PREFILL ALL RELEVANT AMAZON & MYNTRA TEMPLATE FIELDS: In 'amazon_overrides' and 'myntra_overrides', populate every relevant attribute from the template schemas above (including Collar Style, Sleeve Type, Fit Type, Closure Type, Bottom Style, Ornamentation, Weave Type, Occasion, Care Instructions, Lifestyle, Item Highlight, Bullet Points, etc.).
-    5. NEXT-BEST VALUE RULE: Whenever a field has allowed dropdown options, you MUST pick the exact match or the NEXT BEST, most semantically relevant option from its allowed options list.
-
-    Return ONLY valid JSON matching this structure:
-    {{
-      "base_fields": {{
-        "design_code": "string",
-        "title_core": "string",
-        "fabric": "string",
-        "top_pattern": "string",
-        "print_type": "string",
-        "neck": "string",
-        "sleeve_length": "string",
-        "shape": "string",
-        "top_length": "string",
-        "weave": "string",
-        "wash_care": "string",
-        "occasion": "string",
-        "mrp": 3999,
-        "selling_price": 1499,
-        "hsn": "62114210",
-        "package_contains": "string",
-        "sizes": ["M", "L", "XL", "2XL", "3XL"],
-        "description": "string"
-      }},
-      "detected_colors": [
-        {{"color_name": "Navy Blue", "color_map": "Blue"}}
-      ],
-      "amazon_overrides": {{
-        "Exact Amazon Column Name": "Prefilled Value"
-      }},
-      "myntra_overrides": {{
-        "Exact Myntra Column Name": "Prefilled Value"
-      }}
-    }}
+    1. Extract 'design_code' from SKU/Design name in text or archive filename (cleanly formatted, e.g., 'Bansari').
+    2. Identify ALL distinct color variants shown across the uploaded images in 'detected_colors'.
+    3. Write a UNIQUE, specific 'title_core', 'description', and 4-5 'bullet_points' tailored to the exact visual details in the photos (mention specific embroidery/print placement, neckline, border details, pant/dupatta styling, and occasion).
+    4. Provide realistic confidence scores (0.0 to 1.0) in 'field_confidences' for each core attribute. If an attribute is occluded, ambiguous in the photo, or missing from notes (e.g., fabric or wash_care when no text notes exist), set confidence < 0.75.
+    5. Populate 'amazon_overrides' and 'myntra_overrides' for any additional template columns loaded (do NOT override Generic Keywords or styleNote).
     """
 
-    response = client.models.generate_content(
+    resp1 = client.models.generate_content(
         model=model_name,
-        contents=[prompt] + compressed_imgs,
+        contents=[pass1_prompt] + compressed_imgs,
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
-            temperature=0.1,
+            response_schema=Pass1ExtractionSchema,
+            temperature=0.15,
         ),
     )
-    return json.loads(response.text)
+    pass1_data: Pass1ExtractionSchema = Pass1ExtractionSchema.model_validate_json(resp1.text)
+
+    conf_map = {
+        fc.field_name: {"confidence": round(float(fc.confidence), 2), "reason": fc.reason}
+        for fc in pass1_data.field_confidences
+    }
+    amz_ovr_dict = {
+        pair.column_name: pair.value
+        for pair in pass1_data.amazon_overrides
+        if pair.column_name != "Generic Keywords"
+    }
+    myn_ovr_dict = {
+        pair.column_name: pair.value
+        for pair in pass1_data.myntra_overrides
+        if pair.column_name != "styleNote"
+    }
+
+    draft_record = {
+        "design_code": pass1_data.design_code,
+        "title_core": pass1_data.title_core,
+        "fabric": pass1_data.fabric,
+        "top_pattern": pass1_data.top_pattern,
+        "print_type": pass1_data.print_type,
+        "neck": pass1_data.neck,
+        "sleeve_length": pass1_data.sleeve_length,
+        "shape": pass1_data.shape,
+        "top_length": pass1_data.top_length,
+        "weave": pass1_data.weave,
+        "wash_care": pass1_data.wash_care,
+        "occasion": pass1_data.occasion,
+        "mrp": pass1_data.mrp,
+        "selling_price": pass1_data.selling_price,
+        "hsn": pass1_data.hsn,
+        "package_contains": pass1_data.package_contains,
+        "sizes": pass1_data.sizes,
+        "description": pass1_data.description,
+        "bullet_points": pass1_data.bullet_points,
+        "color_variants": [
+            {
+                "color_name": match_value_to_list(dc.color_name, DROPDOWNS["colors"], "White"),
+                "color_map": match_value_to_list(dc.color_map, DROPDOWNS["amazon_color_maps"], "White"),
+                "images": [],
+            }
+            for dc in pass1_data.detected_colors
+        ] or [{"color_name": "White", "color_map": "White", "images": []}],
+        "field_confidences": conf_map,
+        "amazon_overrides": amz_ovr_dict,
+        "myntra_overrides": myn_ovr_dict,
+        "verification_summary": "Pass 1 complete.",
+    }
+
+    # --------------------------------------------------------------------------
+    # PASS 2: VISUAL VERIFICATION PASS AGAINST IMAGES
+    # --------------------------------------------------------------------------
+    if compressed_imgs:
+        pass1_summary_for_verify = {
+            k: draft_record[k]
+            for k in [
+                "title_core", "fabric", "top_pattern", "print_type", "neck",
+                "sleeve_length", "shape", "top_length", "package_contains", "occasion"
+            ]
+        }
+        pass2_prompt = f"""
+        You are performing a strict SECOND-PASS VISUAL QUALITY AUDIT on an AI-generated apparel listing.
+        Carefully inspect the attached garment photos and verify the Pass 1 choices below:
+
+        PASS 1 EXTRACTED ATTRIBUTES:
+        {json.dumps(pass1_summary_for_verify, indent=2)}
+
+        ALLOWED DROPDOWN VALUES:
+        - fabrics: {DROPDOWNS['fabrics'][:-1]}
+        - top_patterns: {DROPDOWNS['top_patterns'][:-1]}
+        - print_types: {DROPDOWNS['print_types'][:-1]}
+        - neck_styles: {DROPDOWNS['neck_styles'][:-1]}
+        - sleeve_lengths: {DROPDOWNS['sleeve_lengths'][:-1]}
+        - shapes: {DROPDOWNS['shapes'][:-1]}
+        - top_lengths: {DROPDOWNS['top_lengths'][:-1]}
+        - packages: {DROPDOWNS['packages'][:-1]}
+        - occasions: {DROPDOWNS['occasions'][:-1]}
+
+        AUDIT CHECKLIST:
+        1. Look closely at the neckline (e.g. V-Neck vs Round Neck vs Keyhole Neck vs Mandarin Collar).
+        2. Check sleeve length (Sleeveless vs Short vs Three-Quarter vs Long Sleeves).
+        3. Check if a Dupatta or Bottom (Pant/Palazzo/Sharara) is actually visible in the photos or mentioned in notes: '{raw_text[:300]}'.
+        4. Check whether the garment surface has actual embroidery/sequin work ('Embroidered') or flat print ('Printed').
+        5. Check silhouette ('Straight' vs 'A-Line' vs 'Anarkali' vs 'Flared') and length ('Short / Hip Length' vs 'Knee Length' vs 'Calf Length').
+        6. For every audited field, return the verified_value, an honest confidence score (0.0 to 1.0 - lower it below 0.75 if hard to tell from the image), and a brief verification_note.
+        """
+        try:
+            resp2 = client.models.generate_content(
+                model=model_name,
+                contents=[pass2_prompt] + compressed_imgs,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=Pass2VerificationSchema,
+                    temperature=0.1,
+                ),
+            )
+            pass2_data: Pass2VerificationSchema = Pass2VerificationSchema.model_validate_json(resp2.text)
+            draft_record["verification_summary"] = pass2_data.verification_summary
+            if pass2_data.refined_title_core:
+                draft_record["title_core"] = pass2_data.refined_title_core
+
+            for corr in pass2_data.corrections_and_confidences:
+                fname = corr.field_name
+                if fname in draft_record and corr.verified_value:
+                    draft_record[fname] = corr.verified_value
+                draft_record["field_confidences"][fname] = {
+                    "confidence": round(float(corr.confidence), 2),
+                    "reason": corr.verification_note,
+                }
+        except Exception as e:
+            draft_record["verification_summary"] = f"Pass 1 complete (Pass 2 skipped: {e})"
+
+    return draft_record
+
+
+def render_conf_badge(field_key: str) -> str:
+    """Returns a visual confidence indicator for the field label."""
+    conf_dict = st.session_state.get("active_field_confidences", {})
+    if field_key not in conf_dict:
+        return ""
+    info = conf_dict[field_key]
+    score = info.get("confidence", 1.0) if isinstance(info, dict) else float(info)
+    pct = int(score * 100)
+    if score < LOW_CONFIDENCE_THRESHOLD:
+        return f" ⚠️ Low Confidence ({pct}%)"
+    return f" ✅ ({pct}%)"
+
+
+def save_current_form_to_db():
+    """Saves the current session_state form values into `db` and returns the saved design_code."""
+    core_final = get_current_core_values()
+    d_code = core_final["design_code"].strip() or "NewStyle"
+    sz_list = core_final["sizes"]
+
+    std_measurements = {
+        "XS": {"Across Shoulder": 13.5, "Bust": 34.0, "Chest": 34.0, "Front Length": 29.0, "Hips": 32.0, "Waist": 28.0, "Inseam Length": 25.0},
+        "S": {"Across Shoulder": 14.0, "Bust": 36.0, "Chest": 36.0, "Front Length": 29.0, "Hips": 34.0, "Waist": 30.0, "Inseam Length": 25.0},
+        "M": {"Across Shoulder": 14.5, "Bust": 38.0, "Chest": 38.0, "Front Length": 29.0, "Hips": 36.0, "Waist": 32.0, "Inseam Length": 24.8},
+        "L": {"Across Shoulder": 15.0, "Bust": 40.0, "Chest": 40.0, "Front Length": 29.0, "Hips": 38.0, "Waist": 34.0, "Inseam Length": 24.3},
+        "XL": {"Across Shoulder": 15.5, "Bust": 42.0, "Chest": 42.0, "Front Length": 29.0, "Hips": 40.0, "Waist": 36.0, "Inseam Length": 23.8},
+        "2XL": {"Across Shoulder": 16.0, "Bust": 44.0, "Chest": 44.0, "Front Length": 29.0, "Hips": 42.0, "Waist": 38.0, "Inseam Length": 22.0},
+        "3XL": {"Across Shoulder": 16.5, "Bust": 46.0, "Chest": 46.0, "Front Length": 29.0, "Hips": 44.0, "Waist": 40.0, "Inseam Length": 22.0},
+    }
+
+    updated_color_variants = []
+    for idx in range(len(st.session_state.get("temp_colors", []))):
+        col_name_sel = st.session_state.get(f"cname_{idx}", "White")
+        col_name = st.session_state.get(f"ccustom_{idx}", "White") if col_name_sel == "Other / Custom..." else col_name_sel
+        col_map_choice = st.session_state.get(f"cmap_{idx}", "White")
+        img_text = st.session_state.get(f"cimg_{idx}", "")
+        updated_color_variants.append({
+            "color_name": col_name,
+            "color_map": col_map_choice,
+            "images": [u.strip() for u in str(img_text).splitlines() if u.strip()],
+        })
+
+    amz_schema_now = st.session_state.get("amz_schema", {})
+    myn_schema_now = st.session_state.get("myn_schema", {})
+    existing_amz_ovr = db.get(d_code, {}).get("amazon_overrides", {})
+    existing_myn_ovr = db.get(d_code, {}).get("myntra_overrides", {})
+
+    amz_override_inputs = st.session_state.get("current_amz_override_inputs", {})
+    myn_override_inputs = st.session_state.get("current_myn_override_inputs", {})
+
+    clean_amz_ovr = (
+        {k: v for k, v in amz_override_inputs.items() if str(v).strip() != ""}
+        if amz_schema_now else existing_amz_ovr
+    )
+    clean_myn_ovr = (
+        {k: v for k, v in myn_override_inputs.items() if str(v).strip() != ""}
+        if myn_schema_now else existing_myn_ovr
+    )
+
+    db[d_code] = {
+        **core_final,
+        "net_qty": 1,
+        "measurements": {sz: std_measurements.get(sz, {}) for sz in sz_list},
+        "color_variants": updated_color_variants,
+        "amazon_overrides": clean_amz_ovr,
+        "myntra_overrides": clean_myn_ovr,
+    }
+    save_db(db)
+    return d_code
 
 
 # ==============================================================================
 # SIDEBAR: AI STUDIO KEY & GLOBAL TEMPLATE SCHEMA LOADER
 # ==============================================================================
 with st.sidebar:
-    st.header("🤖 AI & Template Engine (V2)")
+    st.header("🤖 AI & Template Engine (V3)")
 
     default_key = st.secrets.get("GEMINI_API_KEY", "") if "GEMINI_API_KEY" in st.secrets else ""
     gemini_api_key = st.text_input(
         "Gemini API Key (Google AI Studio)",
         value=default_key,
         type="password",
-        help="Get a 100% free key from aistudio.google.com or store GEMINI_API_KEY in Streamlit Secrets.",
+        help="Get a free key from aistudio.google.com or store GEMINI_API_KEY in Streamlit Secrets.",
     )
 
     model_choice = st.selectbox(
-        "Free-Tier Gemini Model",
+        "Gemini Vision Model",
         [
-            "gemini-3.8-flash",
-            "gemini-3.5-flash-lite",
-            "gemini-3.5-flash",
+            "gemini-2.5-flash",
+            "gemini-2.5-pro",
+            "gemini-2.0-flash",
             "Custom Model ID...",
         ],
         index=0,
-        help="Free tier in Google AI Studio — multimodal vision + structured JSON.",
+        help="Supports structured Pydantic schemas + 2-pass visual verification.",
     )
     if model_choice == "Custom Model ID...":
-        gemini_model = st.text_input("Enter Custom Model ID", value="gemini-3.8-flash")
+        gemini_model = st.text_input("Enter Custom Model ID", value="gemini-2.5-flash")
     else:
         gemini_model = model_choice
 
     st.markdown("---")
     st.subheader("📑 Load Master Templates")
-    st.caption("Upload your Amazon & Myntra templates here so the Add/Edit form can display and prefill every field and dropdown from both platforms.")
+    st.caption("Upload your Amazon & Myntra templates here so the Review Screen's Advanced section can display and prefill every field and dropdown.")
 
     tpl_amz_sidebar = st.file_uploader("Amazon Master Template (.xlsm/.xlsx)", type=["xlsm", "xlsx"], key="sb_amz_tpl")
     tpl_myn_sidebar = st.file_uploader("Myntra Master Template (.xlsx)", type=["xlsx"], key="sb_myn_tpl")
@@ -939,10 +1180,6 @@ with st.sidebar:
             with st.spinner("Extracting Amazon columns & dropdowns..."):
                 st.session_state["amz_schema"] = parse_marketplace_template(tpl_amz_sidebar, "Amazon")
                 st.session_state["loaded_amz_tpl_name"] = tpl_amz_sidebar.name
-                if st.session_state.get("show_add_modal") or st.session_state.get("edit_product_key"):
-                    ek = st.session_state.get("edit_product_key")
-                    saved_amz = db.get(ek, {}).get("amazon_overrides", {}) if ek and ek in db else {}
-                    sync_all_core_to_templates(st.session_state["amz_schema"], st.session_state.get("myn_schema", {}), ai_amz_ovr=saved_amz, trust_custom=True)
         st.success(f"Amazon: {len(st.session_state.get('amz_schema', {}))} fields loaded")
 
     if tpl_myn_sidebar:
@@ -950,28 +1187,165 @@ with st.sidebar:
             with st.spinner("Extracting Myntra columns & dropdowns..."):
                 st.session_state["myn_schema"] = parse_marketplace_template(tpl_myn_sidebar, "Myntra")
                 st.session_state["loaded_myn_tpl_name"] = tpl_myn_sidebar.name
-                if st.session_state.get("show_add_modal") or st.session_state.get("edit_product_key"):
-                    ek = st.session_state.get("edit_product_key")
-                    saved_myn = db.get(ek, {}).get("myntra_overrides", {}) if ek and ek in db else {}
-                    sync_all_core_to_templates(st.session_state.get("amz_schema", {}), st.session_state["myn_schema"], ai_myn_ovr=saved_myn, trust_custom=True)
         st.success(f"Myntra: {len(st.session_state.get('myn_schema', {}))} fields loaded")
 
 amz_schema = st.session_state.get("amz_schema", {})
 myn_schema = st.session_state.get("myn_schema", {})
 
-st.title("👗 Apparel Catalog & Multi-Marketplace Hub (V2 AI)")
+st.title("👗 Apparel Catalog & Multi-Marketplace Hub (V3 AI)")
 
 # ==============================================================================
-# 1. CATALOG MANAGEMENT (ADD / EDIT / ZIP AI INGESTION)
+# FEATURE 1: BULK ARCHIVE INGESTION (10-20 ARCHIVES) & QUEUE MANAGER
+# ==============================================================================
+if "draft_queue" not in st.session_state:
+    st.session_state["draft_queue"] = []
+if "queue_idx" not in st.session_state:
+    st.session_state["queue_idx"] = 0
+
+with st.expander("🚀 **Bulk AI Archive Ingestion (Drop 10–20 `.zip` / `.rar` Folders at Once)**", expanded=len(st.session_state["draft_queue"]) > 0):
+    b_col1, b_col2 = st.columns([3.2, 1.2])
+    with b_col1:
+        bulk_archives = st.file_uploader(
+            "Drop 1 to 20+ Product Archives (.zip or .rar with photos & optional text notes)",
+            type=["zip", "rar"],
+            accept_multiple_files=True,
+            key="bulk_archive_uploader",
+        )
+    with b_col2:
+        st.write("")
+        st.write("")
+        process_bulk_btn = st.button(
+            f"🪄 Process {len(bulk_archives) if bulk_archives else ''} Archive(s) into Queue",
+            type="primary",
+            use_container_width=True,
+            disabled=not bulk_archives,
+        )
+
+    if process_bulk_btn and bulk_archives:
+        if not gemini_api_key:
+            st.error("Please enter your Gemini API Key in the left sidebar first.")
+        else:
+            prog = st.progress(0, text="Starting bulk AI extraction & 2-pass visual verification...")
+            new_drafts = []
+            total_files = len(bulk_archives)
+            for i, arch in enumerate(bulk_archives):
+                prog.progress(
+                    i / total_files,
+                    text=f"[{i + 1}/{total_files}] Extracting & running 2-Pass Gemini Vision on `{arch.name}`...",
+                )
+                try:
+                    raw_txt, extracted_imgs = extract_archive(arch)
+                    draft_rec = run_gemini_two_pass_analysis(
+                        api_key=gemini_api_key,
+                        model_name=gemini_model,
+                        raw_text=raw_txt,
+                        images=extracted_imgs,
+                        amz_schema=amz_schema,
+                        myn_schema=myn_schema,
+                        archive_name=arch.name,
+                    )
+                    new_drafts.append({
+                        "archive_name": arch.name,
+                        "status": "Pending Review",
+                        "record": draft_rec,
+                        "images": extracted_imgs,
+                        "raw_text": raw_txt,
+                    })
+                except Exception as e:
+                    st.error(f"Failed processing `{arch.name}`: {e}")
+
+            prog.progress(1.0, text=f"✅ Completed processing {len(new_drafts)} archive(s)!")
+            if new_drafts:
+                st.session_state["draft_queue"].extend(new_drafts)
+                st.session_state["queue_idx"] = len(st.session_state["draft_queue"]) - len(new_drafts)
+                active_draft = st.session_state["draft_queue"][st.session_state["queue_idx"]]
+                st.session_state["show_add_modal"] = True
+                st.session_state["edit_product_key"] = None
+                st.session_state["active_queue_mode"] = True
+                st.session_state["last_extracted_imgs"] = active_draft["images"]
+                st.session_state["last_extracted_txt"] = active_draft["raw_text"]
+                load_record_into_session_state(active_draft["record"], amz_schema, myn_schema)
+                st.toast(f"Loaded {len(new_drafts)} drafts into the Review Queue!", icon="🚀")
+                st.rerun()
+
+    if st.session_state["draft_queue"]:
+        q_list = st.session_state["draft_queue"]
+        pending_cnt = sum(1 for d in q_list if d["status"] == "Pending Review")
+        approved_cnt = sum(1 for d in q_list if d["status"] == "Approved")
+        st.markdown(f"**📋 Active Review Queue:** `{len(q_list)}` total | ⏳ `{pending_cnt}` Pending | ✅ `{approved_cnt}` Approved & Saved")
+
+        q_cols = st.columns([2.5, 1, 1, 1, 1])
+        q_labels = [
+            f"#{idx + 1} [{d['status']}] {d['record'].get('design_code', d['archive_name'])} ({d['archive_name']})"
+            for idx, d in enumerate(q_list)
+        ]
+        selected_q_idx = q_cols[0].selectbox(
+            "Jump to Draft in Queue",
+            options=list(range(len(q_list))),
+            index=min(st.session_state["queue_idx"], len(q_list) - 1),
+            format_func=lambda i: q_labels[i],
+            label_visibility="collapsed",
+        )
+        if selected_q_idx != st.session_state["queue_idx"]:
+            st.session_state["queue_idx"] = selected_q_idx
+            active_draft = q_list[selected_q_idx]
+            st.session_state["show_add_modal"] = True
+            st.session_state["edit_product_key"] = None
+            st.session_state["active_queue_mode"] = True
+            st.session_state["last_extracted_imgs"] = active_draft["images"]
+            st.session_state["last_extracted_txt"] = active_draft["raw_text"]
+            load_record_into_session_state(active_draft["record"], amz_schema, myn_schema)
+            st.rerun()
+
+        if q_cols[1].button("⬅️ Prev Draft", use_container_width=True, disabled=st.session_state["queue_idx"] <= 0):
+            st.session_state["queue_idx"] -= 1
+            active_draft = q_list[st.session_state["queue_idx"]]
+            st.session_state["show_add_modal"] = True
+            st.session_state["active_queue_mode"] = True
+            st.session_state["last_extracted_imgs"] = active_draft["images"]
+            st.session_state["last_extracted_txt"] = active_draft["raw_text"]
+            load_record_into_session_state(active_draft["record"], amz_schema, myn_schema)
+            st.rerun()
+
+        if q_cols[2].button("➡️ Next Draft", use_container_width=True, disabled=st.session_state["queue_idx"] >= len(q_list) - 1):
+            st.session_state["queue_idx"] += 1
+            active_draft = q_list[st.session_state["queue_idx"]]
+            st.session_state["show_add_modal"] = True
+            st.session_state["active_queue_mode"] = True
+            st.session_state["last_extracted_imgs"] = active_draft["images"]
+            st.session_state["last_extracted_txt"] = active_draft["raw_text"]
+            load_record_into_session_state(active_draft["record"], amz_schema, myn_schema)
+            st.rerun()
+
+        if q_cols[3].button("🔍 Open Review", use_container_width=True):
+            active_draft = q_list[st.session_state["queue_idx"]]
+            st.session_state["show_add_modal"] = True
+            st.session_state["edit_product_key"] = None
+            st.session_state["active_queue_mode"] = True
+            st.session_state["last_extracted_imgs"] = active_draft["images"]
+            st.session_state["last_extracted_txt"] = active_draft["raw_text"]
+            load_record_into_session_state(active_draft["record"], amz_schema, myn_schema)
+            st.rerun()
+
+        if q_cols[4].button("🧹 Clear Queue", use_container_width=True):
+            st.session_state["draft_queue"] = []
+            st.session_state["queue_idx"] = 0
+            st.session_state["active_queue_mode"] = False
+            st.rerun()
+
+# ==============================================================================
+# TOP ACTION BAR
 # ==============================================================================
 col_t1, col_t2, col_t3, col_t4 = st.columns([2, 1, 1, 1])
 with col_t1:
     st.subheader("📦 Master Catalog")
 with col_t2:
-    if st.button("➕ Add New Product (AI / Manual)", use_container_width=True, type="primary"):
+    if st.button("➕ Add Single Product (Manual / AI)", use_container_width=True, type="primary"):
         st.session_state["show_add_modal"] = True
         st.session_state["edit_product_key"] = None
-        st.session_state["temp_colors"] = [{"color_name": "White", "color_map": "White", "images": ""}]
+        st.session_state["active_queue_mode"] = False
+        st.session_state["last_extracted_imgs"] = []
+        st.session_state["last_extracted_txt"] = ""
         load_record_into_session_state({}, amz_schema, myn_schema)
         st.rerun()
 with col_t3:
@@ -987,344 +1361,392 @@ with col_t4:
         use_container_width=True,
     )
 
-# Add / Edit Drawer (Reactive — No st.form freeze!)
+
+# ==============================================================================
+# FEATURE 2: SIDE-BY-SIDE REVIEW SCREEN + LOW CONFIDENCE HIGHLIGHTING + ADVANCED SECTION
+# ==============================================================================
 if st.session_state.get("show_add_modal", False) or st.session_state.get("edit_product_key", None):
     edit_key = st.session_state.get("edit_product_key", None)
     is_edit = edit_key is not None and edit_key in db
+    in_queue_mode = st.session_state.get("active_queue_mode", False) and bool(st.session_state.get("draft_queue"))
 
     if is_edit and st.session_state.get("loaded_edit_key") != edit_key:
         curr_rec = db[edit_key]
-        st.session_state["temp_colors"] = [
-            {
-                "color_name": c.get("color_name", "White"),
-                "color_map": c.get("color_map", "White"),
-                "images": "\n".join(c.get("images", [])),
-            }
-            for c in curr_rec.get("color_variants", [])
-        ]
-        for idx_c, c_var in enumerate(st.session_state["temp_colors"]):
-            st.session_state[f"cname_{idx_c}"] = match_value_to_list(c_var["color_name"], DROPDOWNS["colors"], "White")
-            st.session_state[f"cmap_{idx_c}"] = match_value_to_list(c_var["color_map"], DROPDOWNS["amazon_color_maps"], "White")
-            st.session_state[f"cimg_{idx_c}"] = c_var["images"]
-
+        st.session_state["last_extracted_imgs"] = []
+        st.session_state["last_extracted_txt"] = ""
         load_record_into_session_state(curr_rec, amz_schema, myn_schema, from_db=True)
         st.session_state["loaded_edit_key"] = edit_key
 
-    st.info(f"✏️ **{'Editing Style: ' + edit_key if is_edit else 'Add New Design to Catalog (Live One-Way Core -> Template Sync)'}**")
+    st.markdown("---")
+    if in_queue_mode:
+        q_idx = st.session_state["queue_idx"]
+        q_total = len(st.session_state["draft_queue"])
+        curr_d = st.session_state["draft_queue"][q_idx]
+        st.info(
+            f"🔎 **Queue Review [{q_idx + 1} of {q_total}]** — Archive: `{curr_d['archive_name']}` | Status: **{curr_d['status']}**"
+        )
+    else:
+        st.info(f"✏️ **{'Editing Style: ' + edit_key if is_edit else 'Review & Add Style to Catalog'}**")
 
-    # --------------------------------------------------------------------------
-    # AI ARCHIVE DROPZONE (.ZIP / .RAR)
-    # --------------------------------------------------------------------------
-    with st.expander("✨ **Auto-Prefill from Product Archive (.zip / .rar)** — Drop folder like `Love Sharara.rar` or `Bansari.zip`", expanded=not is_edit):
-        up_col1, up_col2 = st.columns([3, 1])
-        with up_col1:
-            product_archive = st.file_uploader(
-                "Upload Product Folder (.zip or .rar containing images & text notes)",
-                type=["zip", "rar"],
-                key="archive_uploader",
-            )
-        with up_col2:
-            st.write("")
-            st.write("")
-            run_ai_btn = st.button("🪄 Analyze & Prefill with AI", type="primary", use_container_width=True)
+    # Highlight Low-Confidence Fields Banner at the Top
+    conf_map_now = st.session_state.get("active_field_confidences", {})
+    low_conf_items = [
+        (k, v.get("confidence", 1.0), v.get("reason", ""))
+        for k, v in conf_map_now.items()
+        if isinstance(v, dict) and v.get("confidence", 1.0) < LOW_CONFIDENCE_THRESHOLD
+    ]
+    ver_summary = st.session_state.get("active_verification_summary", "")
+    if ver_summary:
+        st.caption(f"🛡️ **Pass 2 AI Visual Verification:** {ver_summary}")
 
-        if run_ai_btn:
-            if not product_archive:
-                st.warning("Please upload a .zip or .rar file first.")
-            elif not gemini_api_key:
-                st.error("Please enter your free Gemini API Key in the left sidebar.")
-            else:
-                with st.spinner("Extracting archive & analyzing product photos + notes with Gemini..."):
-                    try:
-                        raw_txt, extracted_imgs = extract_archive(product_archive)
+    if low_conf_items:
+        low_lines = [f"**`{k}`** ({int(c * 100)}% — _{r}_)" for k, c, r in low_conf_items]
+        st.warning(
+            "⚠️ **Low-Confidence AI Fields Flagged for Your Review:** " + "  •  ".join(low_lines)
+        )
+
+    # SIDE-BY-SIDE VIEW: LEFT = PHOTOS & ARCHIVE UPLOADER | RIGHT = AI CHOICES & COPY
+    left_pane, right_pane = st.columns([1.15, 1.85], gap="large")
+
+    with left_pane:
+        st.markdown("### 📸 Product Photos & Source")
+
+        with st.expander("📂 Drop Single Archive (.zip / .rar) to Auto-Fill", expanded=False):
+            single_arch = st.file_uploader("Upload Single .zip/.rar", type=["zip", "rar"], key="single_arch_up")
+            if st.button("🪄 Run 2-Pass AI on Archive", use_container_width=True):
+                if not single_arch:
+                    st.warning("Upload a .zip or .rar archive first.")
+                elif not gemini_api_key:
+                    st.error("Enter your Gemini API Key in the sidebar.")
+                else:
+                    with st.spinner("Running Pass 1 (Extraction + Copy) & Pass 2 (Visual Verification)..."):
+                        raw_txt, extracted_imgs = extract_archive(single_arch)
                         st.session_state["last_extracted_imgs"] = extracted_imgs
                         st.session_state["last_extracted_txt"] = raw_txt
-
-                        ai_res = run_gemini_archive_analysis(
+                        ai_rec = run_gemini_two_pass_analysis(
                             api_key=gemini_api_key,
                             model_name=gemini_model,
                             raw_text=raw_txt,
                             images=extracted_imgs,
                             amz_schema=amz_schema,
                             myn_schema=myn_schema,
-                            archive_name=product_archive.name,
+                            archive_name=single_arch.name,
                         )
-
-                        bf = ai_res.get("base_fields", {})
-                        bf["amazon_overrides"] = ai_res.get("amazon_overrides", {})
-                        bf["myntra_overrides"] = ai_res.get("myntra_overrides", {})
-
-                        # Load directly into widget session_state keys (Core + All Amazon + All Myntra!)
-                        load_record_into_session_state(bf, amz_schema, myn_schema)
-
-                        det_colors = ai_res.get("detected_colors", [])
-                        if det_colors:
-                            new_temp_colors = []
-                            for idx_c, dc in enumerate(det_colors):
-                                cname = match_value_to_list(dc.get("color_name"), DROPDOWNS["colors"], "White")
-                                cmap = match_value_to_list(dc.get("color_map"), DROPDOWNS["amazon_color_maps"], COLOR_MAPPER.get(cname, "White"))
-                                new_temp_colors.append({"color_name": cname, "color_map": cmap, "images": ""})
-                                st.session_state[f"cname_{idx_c}"] = cname
-                                st.session_state[f"cmap_{idx_c}"] = cmap
-                                st.session_state[f"cimg_{idx_c}"] = ""
-                            st.session_state["temp_colors"] = new_temp_colors
-
-                        st.toast("✅ AI Prefilled Core Attributes + Amazon & Myntra Template Tabs!", icon="🪄")
+                        load_record_into_session_state(ai_rec, amz_schema, myn_schema)
                         st.rerun()
-                    except Exception as e:
-                        st.error(f"AI Analysis Error: {e}")
 
-        if st.session_state.get("last_extracted_imgs") or st.session_state.get("last_extracted_txt"):
-            st.caption("📸 **Extracted Archive Preview:**")
-            if st.session_state.get("last_extracted_txt"):
+        imgs_preview = st.session_state.get("last_extracted_imgs", [])
+        if imgs_preview:
+            img_names = [f"Photo #{i + 1}: {name}" for i, (name, _) in enumerate(imgs_preview)]
+            sel_img_idx = st.radio(
+                "Select Photo to Inspect",
+                options=list(range(len(imgs_preview))),
+                format_func=lambda i: img_names[i],
+                horizontal=True,
+                key="review_img_selector",
+            )
+            st.image(imgs_preview[sel_img_idx][1], caption=imgs_preview[sel_img_idx][0], use_container_width=True)
+
+            if len(imgs_preview) > 1:
+                thumb_cols = st.columns(min(len(imgs_preview), 5))
+                for idx_t, (tname, tobj) in enumerate(imgs_preview[:5]):
+                    thumb_cols[idx_t].image(tobj, caption=f"#{idx_t + 1}", use_container_width=True)
+        else:
+            url_list = []
+            for cv in st.session_state.get("temp_colors", []):
+                for u in str(cv.get("images", "")).splitlines():
+                    if u.strip().startswith("http"):
+                        url_list.append(u.strip())
+            if url_list:
+                sel_u = st.selectbox("Inspect Catalog Image URL", url_list)
+                st.image(sel_u, use_container_width=True)
+            else:
+                st.info("No product photos loaded for preview. Upload an archive or add image URLs on the right.")
+
+        if st.session_state.get("last_extracted_txt"):
+            with st.expander("📄 Raw Archive Text Notes", expanded=True):
                 st.code(st.session_state["last_extracted_txt"], language="text")
-            imgs_preview = st.session_state.get("last_extracted_imgs", [])
-            if imgs_preview:
-                p_cols = st.columns(min(len(imgs_preview), 6))
-                for idx, (iname, iobj) in enumerate(imgs_preview[:6]):
-                    p_cols[idx].image(iobj, caption=iname, use_container_width=True)
 
-    # --------------------------------------------------------------------------
-    # LIVE REACTIVE TABS (ONE-WAY CASCADE: TAB 1 -> TAB 2 & TAB 3)
-    # --------------------------------------------------------------------------
-    tab_core, tab_amz_all, tab_myn_all = st.tabs([
-        "🏷️ 1. Core Attributes & Colorways (Auto-Updates Amazon & Myntra)",
-        f"📦 2. All Amazon Template Fields ({len(amz_schema)})",
-        f"👗 3. All Myntra Template Fields ({len(myn_schema)})",
-    ])
-
-    with tab_core:
-        f1, f2, f3 = st.columns(3)
-        with f1:
-            st.markdown("### 🏷️ Base Identifiers")
-            st.text_input("Design Code / Model Name*", key="core_design_code", on_change=on_core_field_change, args=("design_code",))
-            st.text_input("Core Title (Without Brand)*", key="core_title_core", on_change=on_core_field_change, args=("title_core",))
-
-            st.selectbox("Fabric*", DROPDOWNS["fabrics"], key="core_fabric_sel", on_change=on_core_field_change, args=("fabric",))
+    with right_pane:
+        st.markdown("### 🎯 AI Choices & Core Attributes")
+        r1, r2, r3 = st.columns(3)
+        with r1:
+            st.text_input("Design Code / SKU*", key="core_design_code", on_change=on_core_field_change, args=("design_code",))
+            st.selectbox(f"Fabric*{render_conf_badge('fabric')}", DROPDOWNS["fabrics"], key="core_fabric_sel", on_change=on_core_field_change, args=("fabric",))
             if st.session_state.get("core_fabric_sel") == "Other / Custom...":
-                st.text_input("Type Custom Fabric", key="core_fabric_cust", on_change=on_core_field_change, args=("fabric",))
+                st.text_input("Custom Fabric", key="core_fabric_cust", on_change=on_core_field_change, args=("fabric",))
 
-            st.selectbox("Pattern / Work*", DROPDOWNS["top_patterns"], key="core_pattern_sel", on_change=on_core_field_change, args=("top_pattern",))
+            st.selectbox(f"Pattern / Work*{render_conf_badge('top_pattern')}", DROPDOWNS["top_patterns"], key="core_pattern_sel", on_change=on_core_field_change, args=("top_pattern",))
             if st.session_state.get("core_pattern_sel") == "Other / Custom...":
-                st.text_input("Type Custom Pattern", key="core_pattern_cust", on_change=on_core_field_change, args=("top_pattern",))
+                st.text_input("Custom Pattern", key="core_pattern_cust", on_change=on_core_field_change, args=("top_pattern",))
 
-            st.selectbox("Print Type*", DROPDOWNS["print_types"], key="core_print_sel", on_change=on_core_field_change, args=("print_type",))
+            st.selectbox(f"Print Type*{render_conf_badge('print_type')}", DROPDOWNS["print_types"], key="core_print_sel", on_change=on_core_field_change, args=("print_type",))
             if st.session_state.get("core_print_sel") == "Other / Custom...":
-                st.text_input("Type Custom Print", key="core_print_cust", on_change=on_core_field_change, args=("print_type",))
+                st.text_input("Custom Print", key="core_print_cust", on_change=on_core_field_change, args=("print_type",))
 
-        with f2:
-            st.markdown("### ✂️ Cut & Styling")
-            st.selectbox("Neck Type*", DROPDOWNS["neck_styles"], key="core_neck_sel", on_change=on_core_field_change, args=("neck",))
+            st.selectbox(f"Package Contains*{render_conf_badge('package_contains')}", DROPDOWNS["packages"], key="core_pkg_sel", on_change=on_core_field_change, args=("package_contains",))
+            if st.session_state.get("core_pkg_sel") == "Other / Custom...":
+                st.text_input("Custom Package", key="core_pkg_cust", on_change=on_core_field_change, args=("package_contains",))
+
+        with r2:
+            st.selectbox(f"Neck Type*{render_conf_badge('neck')}", DROPDOWNS["neck_styles"], key="core_neck_sel", on_change=on_core_field_change, args=("neck",))
             if st.session_state.get("core_neck_sel") == "Other / Custom...":
-                st.text_input("Type Custom Neck", key="core_neck_cust", on_change=on_core_field_change, args=("neck",))
+                st.text_input("Custom Neck", key="core_neck_cust", on_change=on_core_field_change, args=("neck",))
 
-            st.selectbox("Sleeve Length*", DROPDOWNS["sleeve_lengths"], key="core_sleeve_sel", on_change=on_core_field_change, args=("sleeve_length",))
+            st.selectbox(f"Sleeve Length*{render_conf_badge('sleeve_length')}", DROPDOWNS["sleeve_lengths"], key="core_sleeve_sel", on_change=on_core_field_change, args=("sleeve_length",))
             if st.session_state.get("core_sleeve_sel") == "Other / Custom...":
-                st.text_input("Type Custom Sleeve", key="core_sleeve_cust", on_change=on_core_field_change, args=("sleeve_length",))
+                st.text_input("Custom Sleeve", key="core_sleeve_cust", on_change=on_core_field_change, args=("sleeve_length",))
 
-            st.selectbox("Kurta Shape / Fit*", DROPDOWNS["shapes"], key="core_shape_sel", on_change=on_core_field_change, args=("shape",))
+            st.selectbox(f"Kurta Shape*{render_conf_badge('shape')}", DROPDOWNS["shapes"], key="core_shape_sel", on_change=on_core_field_change, args=("shape",))
             if st.session_state.get("core_shape_sel") == "Other / Custom...":
-                st.text_input("Type Custom Shape", key="core_shape_cust", on_change=on_core_field_change, args=("shape",))
+                st.text_input("Custom Shape", key="core_shape_cust", on_change=on_core_field_change, args=("shape",))
 
-            st.selectbox("Kurta / Top Length*", DROPDOWNS["top_lengths"], key="core_length_sel", on_change=on_core_field_change, args=("top_length",))
+            st.selectbox(f"Top Length*{render_conf_badge('top_length')}", DROPDOWNS["top_lengths"], key="core_length_sel", on_change=on_core_field_change, args=("top_length",))
             if st.session_state.get("core_length_sel") == "Other / Custom...":
-                st.text_input("Type Custom Length", key="core_length_cust", on_change=on_core_field_change, args=("top_length",))
+                st.text_input("Custom Length", key="core_length_cust", on_change=on_core_field_change, args=("top_length",))
 
-            st.selectbox("Weave Type*", DROPDOWNS["weave_types"], key="core_weave_sel", on_change=on_core_field_change, args=("weave",))
-            if st.session_state.get("core_weave_sel") == "Other / Custom...":
-                st.text_input("Type Custom Weave", key="core_weave_cust", on_change=on_core_field_change, args=("weave",))
-
-            st.selectbox("Wash Care*", DROPDOWNS["wash_cares"], key="core_wash_sel", on_change=on_core_field_change, args=("wash_care",))
-            if st.session_state.get("core_wash_sel") == "Other / Custom...":
-                st.text_input("Type Custom Wash Care", key="core_wash_cust", on_change=on_core_field_change, args=("wash_care",))
-
-            st.selectbox("Occasion*", DROPDOWNS["occasions"], key="core_occ_sel", on_change=on_core_field_change, args=("occasion",))
+            st.selectbox(f"Occasion*{render_conf_badge('occasion')}", DROPDOWNS["occasions"], key="core_occ_sel", on_change=on_core_field_change, args=("occasion",))
             if st.session_state.get("core_occ_sel") == "Other / Custom...":
-                st.text_input("Type Custom Occasion", key="core_occ_cust", on_change=on_core_field_change, args=("occasion",))
+                st.text_input("Custom Occasion", key="core_occ_cust", on_change=on_core_field_change, args=("occasion",))
 
-        with f3:
-            st.markdown("### 💰 Pricing & Standard Curve")
-            st.number_input("MRP (₹)*", step=100, key="core_mrp", on_change=on_core_field_change, args=("mrp",))
-            st.number_input("Selling Price (₹)*", step=50, key="core_sp", on_change=on_core_field_change, args=("selling_price",))
+        with r3:
+            st.number_input(f"MRP (₹)*{render_conf_badge('mrp')}", step=100, key="core_mrp", on_change=on_core_field_change, args=("mrp",))
+            st.number_input(f"Selling Price (₹)*{render_conf_badge('selling_price')}", step=50, key="core_sp", on_change=on_core_field_change, args=("selling_price",))
             st.text_input("HSN Code*", key="core_hsn", on_change=on_core_field_change, args=("hsn",))
 
-            st.selectbox("Package Contains*", DROPDOWNS["packages"], key="core_pkg_sel", on_change=on_core_field_change, args=("package_contains",))
-            if st.session_state.get("core_pkg_sel") == "Other / Custom...":
-                st.text_input("Type Custom Package", key="core_pkg_cust", on_change=on_core_field_change, args=("package_contains",))
+            st.selectbox(f"Weave Type*{render_conf_badge('weave')}", DROPDOWNS["weave_types"], key="core_weave_sel", on_change=on_core_field_change, args=("weave",))
+            if st.session_state.get("core_weave_sel") == "Other / Custom...":
+                st.text_input("Custom Weave", key="core_weave_cust", on_change=on_core_field_change, args=("weave",))
 
-            st.multiselect(
-                "Available Sizes*",
-                ["XS", "S", "M", "L", "XL", "2XL", "3XL"],
-                key="core_sizes",
-            )
+            st.selectbox(f"Wash Care*{render_conf_badge('wash_care')}", DROPDOWNS["wash_cares"], key="core_wash_sel", on_change=on_core_field_change, args=("wash_care",))
+            if st.session_state.get("core_wash_sel") == "Other / Custom...":
+                st.text_input("Custom Wash Care", key="core_wash_cust", on_change=on_core_field_change, args=("wash_care",))
 
-        st.markdown("---")
-        st.markdown("### 🎨 Color Variants & Image Sets")
-        updated_color_variants = []
+            st.multiselect("Available Sizes*", ["XS", "S", "M", "L", "XL", "2XL", "3XL"], key="core_sizes")
+
+        st.markdown("#### ✍️ Unique AI Per-Style Copy (Title, Description & Bullets)")
+        st.text_input("Core Title (Without Brand)*", key="core_title_core", on_change=on_core_field_change, args=("title_core",))
+        desc_col, bul_col = st.columns(2)
+        with desc_col:
+            st.text_area("Unique Product Description", key="core_desc", height=160, on_change=on_core_field_change, args=("description",))
+        with bul_col:
+            st.text_area("Unique Bullet Points (1 per line, used in Amazon export)", key="core_bullets_text", height=160)
+        st.caption("🔒 *Amazon `Generic Keywords` and Myntra `styleNote` automatically use your SEO-researched defaults.*")
+
+        st.markdown("#### 🎨 Color Variants & Image URLs")
         for idx, cv in enumerate(st.session_state.get("temp_colors", [])):
-            st.markdown(f"**Colorway #{idx + 1}**")
-            c_col1, c_col2, c_col3 = st.columns([1.5, 1.5, 3])
+            c_col1, c_col2, c_col3 = st.columns([1.3, 1.3, 2.8])
             with c_col1:
                 if f"cname_{idx}" not in st.session_state:
                     st.session_state[f"cname_{idx}"] = match_value_to_list(cv.get("color_name", "White"), DROPDOWNS["colors"], "White")
-                col_name_sel = st.selectbox(f"Color Name #{idx + 1}", DROPDOWNS["colors"], key=f"cname_{idx}")
+                col_name_sel = st.selectbox(f"Color #{idx + 1}", DROPDOWNS["colors"], key=f"cname_{idx}")
                 if col_name_sel == "Other / Custom...":
-                    col_name = st.text_input(f"Type Custom Color #{idx + 1}", key=f"ccustom_{idx}")
-                else:
-                    col_name = col_name_sel
-
+                    st.text_input(f"Custom Color #{idx + 1}", key=f"ccustom_{idx}")
             with c_col2:
                 suggested_map = COLOR_MAPPER.get(col_name_sel, cv.get("color_map", "Multicolor"))
                 if f"cmap_{idx}" not in st.session_state:
                     st.session_state[f"cmap_{idx}"] = match_value_to_list(suggested_map, DROPDOWNS["amazon_color_maps"], "White")
-                col_map_choice = st.selectbox(
-                    f"Amazon Filter Bucket #{idx + 1}",
-                    DROPDOWNS["amazon_color_maps"],
-                    key=f"cmap_{idx}",
-                )
-
+                st.selectbox(f"Amazon Map #{idx + 1}", DROPDOWNS["amazon_color_maps"], key=f"cmap_{idx}")
             with c_col3:
                 if f"cimg_{idx}" not in st.session_state:
                     st.session_state[f"cimg_{idx}"] = cv.get("images", "")
-                img_text = st.text_area(f"Images for {col_name} (1 URL per line)", key=f"cimg_{idx}", height=70)
+                st.text_area(f"Image URLs #{idx + 1} (1 per line)", key=f"cimg_{idx}", height=68)
 
-            updated_color_variants.append(
-                {
-                    "color_name": col_name,
-                    "color_map": col_map_choice,
-                    "images": [u.strip() for u in str(img_text).splitlines() if u.strip()],
-                }
-            )
-
-        col_btn1, col_btn2 = st.columns([1, 4])
-        with col_btn1:
-            if st.button("➕ Add Another Color Variant"):
+        cb1, cb2 = st.columns([1, 3])
+        with cb1:
+            if st.button("➕ Add Colorway"):
                 new_i = len(st.session_state["temp_colors"])
                 st.session_state["temp_colors"].append({"color_name": "White", "color_map": "White", "images": ""})
                 st.session_state[f"cname_{new_i}"] = "White"
                 st.session_state[f"cmap_{new_i}"] = "White"
                 st.session_state[f"cimg_{new_i}"] = ""
                 st.rerun()
-        with col_btn2:
-            if len(st.session_state.get("temp_colors", [])) > 1 and st.button("➖ Remove Last Color Variant"):
+        with cb2:
+            if len(st.session_state.get("temp_colors", [])) > 1 and st.button("➖ Remove Last Colorway"):
                 st.session_state["temp_colors"].pop()
                 st.rerun()
 
-        st.markdown("---")
-        st.text_area(
-            "Product Description",
-            key="core_desc",
-            height=120,
-            on_change=on_core_field_change,
-            args=("description",),
-        )
-
     # --------------------------------------------------------------------------
-    # TAB 2: ALL AMAZON TEMPLATE FIELDS (INDEPENDENT ONE-WAY TARGET)
+    # ADVANCED SECTION: FULL 100+ MARKETPLACE TEMPLATE FIELDS
     # --------------------------------------------------------------------------
     amz_override_inputs = {}
-    with tab_amz_all:
-        if not amz_schema:
-            st.info("👈 Upload your **Amazon Master Template (.xlsm / .xlsx)** in the left sidebar to unlock granular control over every Amazon column and dropdown.")
-        else:
-            st.caption("Every column from your Amazon template is prefilled below from AI + Core Attributes. Editing Core Attributes updates these automatically, while edits you make here stay strictly in Amazon!")
-            amz_grid = st.columns(3)
-            for idx, (fname, fmeta) in enumerate(amz_schema.items()):
-                amz_override_inputs[fname] = render_template_field(amz_grid[idx % 3], "amz", "📦", fname, fmeta)
-
-    # --------------------------------------------------------------------------
-    # TAB 3: ALL MYNTRA TEMPLATE FIELDS (INDEPENDENT ONE-WAY TARGET)
-    # --------------------------------------------------------------------------
     myn_override_inputs = {}
-    with tab_myn_all:
-        if not myn_schema:
-            st.info("👈 Upload your **Myntra Master Template (.xlsx)** in the left sidebar to unlock granular control over every Myntra column and dropdown.")
-        else:
-            st.caption("Every column from your Myntra template is prefilled below from AI + Core Attributes. Editing Core Attributes updates these automatically, while edits you make here stay strictly in Myntra!")
-            myn_grid = st.columns(3)
-            for idx, (fname, fmeta) in enumerate(myn_schema.items()):
-                myn_override_inputs[fname] = render_template_field(myn_grid[idx % 3], "myn", "👗", fname, fmeta)
+    with st.expander(f"⚙️ **Advanced: Full 100+ Marketplace Template Fields (Amazon: {len(amz_schema)} | Myntra: {len(myn_schema)})**", expanded=False):
+        adv_tab_amz, adv_tab_myn = st.tabs([
+            f"📦 All Amazon Template Fields ({len(amz_schema)})",
+            f"👗 All Myntra Template Fields ({len(myn_schema)})",
+        ])
+        with adv_tab_amz:
+            if not amz_schema:
+                st.info("👈 Upload your **Amazon Master Template (.xlsm / .xlsx)** in the left sidebar to unlock all Amazon columns.")
+            else:
+                amz_grid = st.columns(3)
+                for idx, (fname, fmeta) in enumerate(amz_schema.items()):
+                    amz_override_inputs[fname] = render_template_field(amz_grid[idx % 3], "amz", "📦", fname, fmeta)
 
+        with adv_tab_myn:
+            if not myn_schema:
+                st.info("👈 Upload your **Myntra Master Template (.xlsx)** in the left sidebar to unlock all Myntra columns.")
+            else:
+                myn_grid = st.columns(3)
+                for idx, (fname, fmeta) in enumerate(myn_schema.items()):
+                    myn_override_inputs[fname] = render_template_field(myn_grid[idx % 3], "myn", "👗", fname, fmeta)
+
+    st.session_state["current_amz_override_inputs"] = amz_override_inputs
+    st.session_state["current_myn_override_inputs"] = myn_override_inputs
+
+    # --------------------------------------------------------------------------
+    # REVIEW SCREEN SAVE / QUEUE CONTROLS
+    # --------------------------------------------------------------------------
     st.markdown("---")
-    save_c1, save_c2 = st.columns([1, 4])
-    with save_c1:
-        save_btn = st.button("💾 Save Product to Catalog", type="primary", use_container_width=True)
-    with save_c2:
-        cancel_btn = st.button("Cancel", use_container_width=False)
+    if in_queue_mode:
+        qc1, qc2, qc3, qc4 = st.columns([1.8, 1.2, 1.2, 1.2])
+        with qc1:
+            if st.button("✅ Approve & Save to Catalog (Next)", type="primary", use_container_width=True):
+                saved_code = save_current_form_to_db()
+                q_idx = st.session_state["queue_idx"]
+                st.session_state["draft_queue"][q_idx]["status"] = "Approved"
+                st.session_state["draft_queue"][q_idx]["record"] = copy.deepcopy(db[saved_code])
+                st.toast(f"Approved & Saved `{saved_code}`!", icon="✅")
 
-    if cancel_btn:
-        st.session_state["show_add_modal"] = False
-        st.session_state["edit_product_key"] = None
-        st.session_state["loaded_edit_key"] = None
-        st.rerun()
+                next_pending = None
+                for idx_look in range(q_idx + 1, len(st.session_state["draft_queue"])):
+                    if st.session_state["draft_queue"][idx_look]["status"] == "Pending Review":
+                        next_pending = idx_look
+                        break
+                if next_pending is not None:
+                    st.session_state["queue_idx"] = next_pending
+                    nxt_d = st.session_state["draft_queue"][next_pending]
+                    st.session_state["last_extracted_imgs"] = nxt_d["images"]
+                    st.session_state["last_extracted_txt"] = nxt_d["raw_text"]
+                    load_record_into_session_state(nxt_d["record"], amz_schema, myn_schema)
+                else:
+                    st.session_state["show_add_modal"] = False
+                    st.session_state["active_queue_mode"] = False
+                st.rerun()
+        with qc2:
+            if st.button("⏭️ Skip for Now", use_container_width=True):
+                q_idx = st.session_state["queue_idx"]
+                if q_idx < len(st.session_state["draft_queue"]) - 1:
+                    st.session_state["queue_idx"] += 1
+                    nxt_d = st.session_state["draft_queue"][st.session_state["queue_idx"]]
+                    st.session_state["last_extracted_imgs"] = nxt_d["images"]
+                    st.session_state["last_extracted_txt"] = nxt_d["raw_text"]
+                    load_record_into_session_state(nxt_d["record"], amz_schema, myn_schema)
+                st.rerun()
+        with qc3:
+            if st.button("🗑️ Discard Draft", use_container_width=True):
+                q_idx = st.session_state["queue_idx"]
+                st.session_state["draft_queue"].pop(q_idx)
+                if not st.session_state["draft_queue"]:
+                    st.session_state["show_add_modal"] = False
+                    st.session_state["active_queue_mode"] = False
+                    st.session_state["queue_idx"] = 0
+                else:
+                    st.session_state["queue_idx"] = min(q_idx, len(st.session_state["draft_queue"]) - 1)
+                    nxt_d = st.session_state["draft_queue"][st.session_state["queue_idx"]]
+                    st.session_state["last_extracted_imgs"] = nxt_d["images"]
+                    st.session_state["last_extracted_txt"] = nxt_d["raw_text"]
+                    load_record_into_session_state(nxt_d["record"], amz_schema, myn_schema)
+                st.rerun()
+        with qc4:
+            if st.button("Close Review Screen", use_container_width=True):
+                st.session_state["show_add_modal"] = False
+                st.session_state["edit_product_key"] = None
+                st.session_state["loaded_edit_key"] = None
+                st.rerun()
+    else:
+        save_c1, save_c2 = st.columns([1.5, 4])
+        with save_c1:
+            if st.button("💾 Save Product to Catalog", type="primary", use_container_width=True):
+                save_current_form_to_db()
+                st.session_state["show_add_modal"] = False
+                st.session_state["edit_product_key"] = None
+                st.session_state["loaded_edit_key"] = None
+                st.rerun()
+        with save_c2:
+            if st.button("Cancel"):
+                st.session_state["show_add_modal"] = False
+                st.session_state["edit_product_key"] = None
+                st.session_state["loaded_edit_key"] = None
+                st.rerun()
 
-    if save_btn:
-        core_final = get_current_core_values()
-        d_code = core_final["design_code"]
-        sz_list = core_final["sizes"]
-
-        std_measurements = {
-            "XS": {"Across Shoulder": 13.5, "Bust": 34.0, "Chest": 34.0, "Front Length": 29.0, "Hips": 32.0, "Waist": 28.0, "Inseam Length": 25.0},
-            "S": {"Across Shoulder": 14.0, "Bust": 36.0, "Chest": 36.0, "Front Length": 29.0, "Hips": 34.0, "Waist": 30.0, "Inseam Length": 25.0},
-            "M": {"Across Shoulder": 14.5, "Bust": 38.0, "Chest": 38.0, "Front Length": 29.0, "Hips": 36.0, "Waist": 32.0, "Inseam Length": 24.8},
-            "L": {"Across Shoulder": 15.0, "Bust": 40.0, "Chest": 40.0, "Front Length": 29.0, "Hips": 38.0, "Waist": 34.0, "Inseam Length": 24.3},
-            "XL": {"Across Shoulder": 15.5, "Bust": 42.0, "Chest": 42.0, "Front Length": 29.0, "Hips": 40.0, "Waist": 36.0, "Inseam Length": 23.8},
-            "2XL": {"Across Shoulder": 16.0, "Bust": 44.0, "Chest": 44.0, "Front Length": 29.0, "Hips": 42.0, "Waist": 38.0, "Inseam Length": 22.0},
-            "3XL": {"Across Shoulder": 16.5, "Bust": 46.0, "Chest": 46.0, "Front Length": 29.0, "Hips": 44.0, "Waist": 40.0, "Inseam Length": 22.0},
-        }
-
-        existing_amz_ovr = db.get(d_code, {}).get("amazon_overrides", {})
-        existing_myn_ovr = db.get(d_code, {}).get("myntra_overrides", {})
-
-        clean_amz_ovr = (
-            {k: v for k, v in amz_override_inputs.items() if str(v).strip() != ""}
-            if amz_schema else existing_amz_ovr
-        )
-        clean_myn_ovr = (
-            {k: v for k, v in myn_override_inputs.items() if str(v).strip() != ""}
-            if myn_schema else existing_myn_ovr
-        )
-
-        db[d_code] = {
-            **core_final,
-            "net_qty": 1,
-            "measurements": {sz: std_measurements.get(sz, {}) for sz in sz_list},
-            "color_variants": updated_color_variants,
-            "amazon_overrides": clean_amz_ovr,
-            "myntra_overrides": clean_myn_ovr,
-        }
-        save_db(db)
-        st.session_state["show_add_modal"] = False
-        st.session_state["edit_product_key"] = None
-        st.session_state["loaded_edit_key"] = None
-        st.rerun()
 
 # ==============================================================================
-# 2. CATALOG TABLE
+# FEATURE 4: SEARCH, FILTER, SORT CATALOG TABLE + DUPLICATE-STYLE BUTTON
 # ==============================================================================
 if not db:
-    st.info("No styles found in catalog. Click '➕ Add New Product' above to create one.")
+    st.info("No styles found in catalog. Drop archives above or click '➕ Add Single Product' to create one.")
 else:
+    sf1, sf2, sf3, sf4, sf5 = st.columns([2.2, 1.3, 1.3, 1.3, 1.5])
+    with sf1:
+        search_query = st.text_input("🔍 Search Design Code, Title, or Color", placeholder="e.g. Floral, Asmita, Maroon, Anarkali...")
+    all_fabrics = sorted({item.get("fabric", "Pure Cotton") for item in db.values() if item.get("fabric")})
+    all_patterns = sorted({item.get("top_pattern", "Embroidered") for item in db.values() if item.get("top_pattern")})
+    all_occasions = sorted({item.get("occasion", "Festive") for item in db.values() if item.get("occasion")})
+
+    with sf2:
+        filter_fabrics = st.multiselect("Filter Fabric", all_fabrics)
+    with sf3:
+        filter_patterns = st.multiselect("Filter Pattern", all_patterns)
+    with sf4:
+        filter_occasions = st.multiselect("Filter Occasion", all_occasions)
+    with sf5:
+        sort_by = st.selectbox(
+            "Sort Catalog By",
+            ["Design Code (A→Z)", "Design Code (Z→A)", "Price (Low→High)", "Price (High→Low)", "Title (A→Z)"],
+        )
+
     table_data = []
     for key, item in db.items():
-        colors_list = [c.get("color_name") for c in item.get("color_variants", [])]
+        colors_list = [c.get("color_name", "") for c in item.get("color_variants", [])]
+        colors_str = ", ".join(colors_list) if colors_list else item.get("color", "")
+
+        if search_query:
+            q_low = search_query.strip().lower()
+            haystack = f"{item.get('design_code', '')} {item.get('title_core', '')} {colors_str} {item.get('shape', '')}".lower()
+            if q_low not in haystack:
+                continue
+
+        if filter_fabrics and item.get("fabric") not in filter_fabrics:
+            continue
+        if filter_patterns and item.get("top_pattern") not in filter_patterns:
+            continue
+        if filter_occasions and item.get("occasion") not in filter_occasions:
+            continue
+
         table_data.append({
             "Select": False,
             "Design Code": item.get("design_code"),
             "Title": item.get("title_core"),
-            "Colors": ", ".join(colors_list) if colors_list else item.get("color", ""),
+            "Colors": colors_str,
             "Fabric": item.get("fabric"),
             "Pattern": item.get("top_pattern"),
             "Neck": item.get("neck"),
             "Sleeve": item.get("sleeve_length"),
             "Shape": item.get("shape"),
             "Top Length": item.get("top_length", "Knee Length"),
-            "MRP (₹)": item.get("mrp"),
-            "Price (₹)": item.get("selling_price"),
+            "Occasion": item.get("occasion", "Festive"),
+            "MRP (₹)": int(item.get("mrp", 3999)),
+            "Price (₹)": int(item.get("selling_price", 1499)),
             "Sizes": ", ".join(item.get("sizes", [])),
         })
 
     df_catalog = pd.DataFrame(table_data)
+
+    if not df_catalog.empty:
+        if sort_by == "Design Code (A→Z)":
+            df_catalog = df_catalog.sort_values(by="Design Code", ascending=True)
+        elif sort_by == "Design Code (Z→A)":
+            df_catalog = df_catalog.sort_values(by="Design Code", ascending=False)
+        elif sort_by == "Price (Low→High)":
+            df_catalog = df_catalog.sort_values(by="Price (₹)", ascending=True)
+        elif sort_by == "Price (High→Low)":
+            df_catalog = df_catalog.sort_values(by="Price (₹)", ascending=False)
+        elif sort_by == "Title (A→Z)":
+            df_catalog = df_catalog.sort_values(by="Title", ascending=True)
+
+    st.caption(f"Showing **{len(df_catalog)}** of **{len(db)}** styles in catalog")
 
     edited_df = st.data_editor(
         df_catalog,
@@ -1338,7 +1760,7 @@ else:
         use_container_width=True,
     )
 
-    selected_designs = edited_df[edited_df["Select"] == True]["Design Code"].tolist()
+    selected_designs = edited_df[edited_df["Select"] == True]["Design Code"].tolist() if not edited_df.empty else []
 
     if st.session_state.get("trigger_delete", False):
         if not selected_designs:
@@ -1352,11 +1774,32 @@ else:
             st.rerun()
 
     if len(selected_designs) == 1:
-        if st.button(f"✏️ Edit Selected ({selected_designs[0]})"):
-            st.session_state["edit_product_key"] = selected_designs[0]
-            st.session_state["show_add_modal"] = False
-            st.session_state["loaded_edit_key"] = None
-            st.rerun()
+        act_c1, act_c2, _ = st.columns([1.5, 1.8, 3])
+        sel_key = selected_designs[0]
+        with act_c1:
+            if st.button(f"✏️ Edit Selected ({sel_key})", use_container_width=True):
+                st.session_state["edit_product_key"] = sel_key
+                st.session_state["show_add_modal"] = False
+                st.session_state["active_queue_mode"] = False
+                st.session_state["loaded_edit_key"] = None
+                st.rerun()
+        with act_c2:
+            if st.button(f"📑 Duplicate Style as Variant ({sel_key})", use_container_width=True):
+                base_rec = copy.deepcopy(db[sel_key])
+                suffix_num = 1
+                new_code = f"{sel_key}-Copy"
+                while new_code in db:
+                    suffix_num += 1
+                    new_code = f"{sel_key}-Copy{suffix_num}"
+                base_rec["design_code"] = new_code
+                db[new_code] = base_rec
+                save_db(db)
+                st.session_state["edit_product_key"] = new_code
+                st.session_state["show_add_modal"] = False
+                st.session_state["active_queue_mode"] = False
+                st.session_state["loaded_edit_key"] = None
+                st.toast(f"Duplicated `{sel_key}` -> `{new_code}`! Opening editor...", icon="📑")
+                st.rerun()
 
     st.markdown("---")
 
@@ -1457,19 +1900,17 @@ else:
                 for d_name in selected_designs:
                     prod = db[d_name]
                     colorways = prod.get("color_variants", [{"color_name": "White", "color_map": "White", "images": []}])
-                    # BLANK_MARKER -> "" so it overrides the default but write_cell leaves the cell empty
                     amz_ovr = {k: ("" if v == BLANK_MARKER else v) for k, v in prod.get("amazon_overrides", {}).items()}
                     myn_ovr = {k: ("" if v == BLANK_MARKER else v) for k, v in prod.get("myntra_overrides", {}).items()}
                     amz_base_defaults, myn_base_defaults = compute_baseline_template_maps(prod)
 
                     raw_fabric = prod.get("fabric", "Pure Cotton")
+                    prod_bullets = prod.get("bullet_points", DEFAULT_BULLETS) or DEFAULT_BULLETS
 
                     for brand in selected_brands:
                         brand_email = "pervas0007@gmail.com" if brand == "PERVAS" else "perabin32544@gmail.com"
 
-                        # ------------------------------------------------------
                         # AMAZON PARENT ROW
-                        # ------------------------------------------------------
                         if marketplace == "Amazon.in":
                             parent_sku = f"{brand}-{prod.get('design_code')}-Parent"
                             parent_title = f"{brand} Women's {raw_fabric} {prod.get('top_pattern', 'Printed')} Kurta Pant Set ({prod.get('design_code')})"
@@ -1486,6 +1927,7 @@ else:
                                 "Variation Theme Name": "SIZE/COLOR",
                                 "Item Name": parent_title,
                                 "Brand Name": brand,
+                                "Generic Keywords": amz_ovr.get("Generic Keywords") or SEO_RESEARCHED_GENERIC_KEYWORDS,
                                 "Manufacturer": brand_email,
                                 "Manufacturer Contact Information": brand_email,
                                 "Packer Contact Information": brand_email,
@@ -1500,16 +1942,12 @@ else:
                                 for i_idx, img_url in enumerate(first_c_imgs[1:8]):
                                     write_cell(current_row, "Other Image URL", img_url, occurrence=i_idx)
 
-                            write_cell(current_row, "Bullet Point", "1. Elegant Design: Features sophisticated embroidery and styling for everyday and festive elegance.", occurrence=0)
-                            write_cell(current_row, "Bullet Point", "2. Soft & Breathable Fabric: Crafted from lightweight fabric offering all-day comfort.", occurrence=1)
-                            write_cell(current_row, "Bullet Point", "3. Versatile Occasion: Ideal for casual outings, office wear, family gatherings, and celebrations.", occurrence=2)
-                            write_cell(current_row, "Bullet Point", "4. Easy Care & Lasting Style: Durable stitching and long-lasting fabric quality.", occurrence=3)
+                            for b_idx, b_text in enumerate(prod_bullets[:5]):
+                                write_cell(current_row, "Bullet Point", b_text, occurrence=b_idx)
 
                             current_row += 1
 
-                        # ------------------------------------------------------
                         # CHILD ROWS: LOOP THROUGH EVERY COLORWAY & SIZE
-                        # ------------------------------------------------------
                         for cway in colorways:
                             c_name = cway.get("color_name", "White")
                             c_map = cway.get("color_map", c_name)
@@ -1525,12 +1963,10 @@ else:
                                     art_num = f"{brand}-P-{prod.get('design_code')}-{c_name}"
                                     display_name = f"{brand} {c_name} {prod.get('title_core', '')}"
 
-                                    style_note_text = (
-                                        f"Step into elegance with this mesmerizing Kurta set by {brand}. "
-                                        f"Whether you are heading to a family dinner or a festive celebration, the lush {raw_fabric} fabric "
-                                        f"creates a look that is both traditional and trendy. The {prod.get('neck', 'classic')} neckline adds a touch of modern grace, "
-                                        f"while the flattering silhouette ensures you stay comfortable all day long. "
-                                        f"Pair this ensemble with oxidized jewelry and block heels for a complete festive look."
+                                    style_note_text = build_default_myntra_style_note(
+                                        brand=brand,
+                                        raw_fabric=raw_fabric,
+                                        neck=prod.get("neck", "classic"),
                                     )
 
                                     m_row = {
@@ -1582,6 +2018,7 @@ else:
                                         "Shirt Size Value": amz_size_val,
                                         "Color": c_name,
                                         "Color Map": c_map,
+                                        "Generic Keywords": amz_ovr.get("Generic Keywords") or SEO_RESEARCHED_GENERIC_KEYWORDS,
                                         "Manufacturer": brand_email,
                                         "Manufacturer Contact Information": brand_email,
                                         "Packer Contact Information": brand_email,
@@ -1592,13 +2029,11 @@ else:
 
                                     if c_imgs:
                                         write_cell(current_row, "Main Image URL", c_imgs[0])
-                                        for i_idx, img_url in enumerate(c_imgs[1:8]):
+                                        for i_idx, img_url in enumerate(first_c_imgs[1:8] if not c_imgs else c_imgs[1:8]):
                                             write_cell(current_row, "Other Image URL", img_url, occurrence=i_idx)
 
-                                    write_cell(current_row, "Bullet Point", "1. Elegant Design: Features sophisticated embroidery and styling for everyday and festive elegance.", occurrence=0)
-                                    write_cell(current_row, "Bullet Point", "2. Soft & Breathable Fabric: Crafted from lightweight fabric offering all-day comfort.", occurrence=1)
-                                    write_cell(current_row, "Bullet Point", "3. Versatile Occasion: Ideal for casual outings, office wear, family gatherings, and celebrations.", occurrence=2)
-                                    write_cell(current_row, "Bullet Point", "4. Easy Care & Lasting Style: Durable stitching and long-lasting fabric quality.", occurrence=3)
+                                    for b_idx, b_text in enumerate(prod_bullets[:5]):
+                                        write_cell(current_row, "Bullet Point", b_text, occurrence=b_idx)
 
                                 current_row += 1
                             group_id_counter += 1
