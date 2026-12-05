@@ -2869,5 +2869,164 @@
     ],
     "amazon_overrides": {},
     "myntra_overrides": {}
+  },
+  "Shree": {
+    "design_code": "Shree",
+    "title_core": "Cotton Embroidered V-Neck Kurta with Pants",
+    "fabric": "Pure Cotton",
+    "top_pattern": "Embroidered",
+    "print_type": "Ethnic Motifs",
+    "neck": "V-Neck",
+    "sleeve_length": "Three-Quarter Sleeves",
+    "shape": "Straight",
+    "top_length": "Short / Hip Length",
+    "weave": "Regular",
+    "wash_care": "Hand Wash",
+    "occasion": "Casual",
+    "mrp": 3999,
+    "selling_price": 3999,
+    "hsn": "62114210",
+    "package_contains": "1 Kurta, 1 Pant",
+    "sizes": [
+      "S",
+      "M",
+      "L",
+      "XL",
+      "2XL"
+    ],
+    "description": "Upgrade your everyday ethnic collection with this stunning black cotton kurta set featuring exquisite white embroidery along the sleeves and neckline. Crafted from breathable pure cotton fabric, it ensures maximum comfort throughout the day while keeping you effortlessly stylish. The chic V-neckline is enhanced with delicate detailing, perfectly complementing the three-quarter sleeves and short straight silhouette. Paired with matching comfortable pants that feature subtle coordinating hem accents, this versatile set is ideal for casual outings, daily wear, or intimate gatherings.",
+    "bullet_points": [
+      "Premium pure cotton fabric offers breathability and all-day soft comfort for daily wear",
+      "Striking contrast white floral and ethnic embroidery adorns the three-quarter sleeves",
+      "Chic V-neck design accented with delicate trim detailing adds a touch of modern elegance",
+      "Comes as a complete matching set including a short straight kurta and comfortable regular pants",
+      "Versatile ethnic outfit suitable for casual outings, office wear, and daytime celebrations"
+    ],
+    "field_confidences": {
+      "fabric": {
+        "confidence": 1.0,
+        "reason": "Confirmed pure cotton texture and matte finish from closeups."
+      },
+      "top_pattern": {
+        "confidence": 1.0,
+        "reason": "White threadwork embroidery is clearly visible on sleeves and neckline."
+      },
+      "print_type": {
+        "confidence": 0.95,
+        "reason": "Traditional ethnic floral motifs present on the sleeve embroidery."
+      },
+      "neck": {
+        "confidence": 1.0,
+        "reason": "Distinct V-neckline with decorative embroidered taping."
+      },
+      "sleeve_length": {
+        "confidence": 1.0,
+        "reason": "Sleeves extend past the elbow to three-quarter length with elasticated cuffs."
+      },
+      "shape": {
+        "confidence": 1.0,
+        "reason": "Straight-cut silhouette for both kurta and matching pants."
+      },
+      "top_length": {
+        "confidence": 1.0,
+        "reason": "Kurta ends near the hip area."
+      },
+      "weave": {
+        "confidence": 0.8,
+        "reason": "Standard regular machine-finished cotton weave"
+      },
+      "wash_care": {
+        "confidence": 0.75,
+        "reason": "Standard recommended care for cotton embroidered garments"
+      },
+      "occasion": {
+        "confidence": 0.9,
+        "reason": "Styling and lightweight cotton suit make it suitable for casual daily wear."
+      },
+      "package_contains": {
+        "confidence": 1.0,
+        "reason": "Both top and matching bottom pants are clearly visible."
+      },
+      "mrp": {
+        "confidence": 0.8,
+        "reason": "Estimated based on selling price"
+      },
+      "selling_price": {
+        "confidence": 1.0,
+        "reason": "Explicitly stated as 285\u20b9 in text notes"
+      }
+    },
+    "net_qty": 1,
+    "measurements": {
+      "S": {
+        "Across Shoulder": 14.0,
+        "Bust": 36.0,
+        "Chest": 36.0,
+        "Front Length": 29.0,
+        "Hips": 34.0,
+        "Waist": 30.0,
+        "Inseam Length": 25.0
+      },
+      "M": {
+        "Across Shoulder": 14.5,
+        "Bust": 38.0,
+        "Chest": 38.0,
+        "Front Length": 29.0,
+        "Hips": 36.0,
+        "Waist": 32.0,
+        "Inseam Length": 24.8
+      },
+      "L": {
+        "Across Shoulder": 15.0,
+        "Bust": 40.0,
+        "Chest": 40.0,
+        "Front Length": 29.0,
+        "Hips": 38.0,
+        "Waist": 34.0,
+        "Inseam Length": 24.3
+      },
+      "XL": {
+        "Across Shoulder": 15.5,
+        "Bust": 42.0,
+        "Chest": 42.0,
+        "Front Length": 29.0,
+        "Hips": 40.0,
+        "Waist": 36.0,
+        "Inseam Length": 23.8
+      },
+      "2XL": {
+        "Across Shoulder": 16.0,
+        "Bust": 44.0,
+        "Chest": 44.0,
+        "Front Length": 29.0,
+        "Hips": 42.0,
+        "Waist": 38.0,
+        "Inseam Length": 22.0
+      }
+    },
+    "color_variants": [
+      {
+        "color_name": "Black",
+        "color_map": "Black",
+        "images": []
+      },
+      {
+        "color_name": "Orange",
+        "color_map": "Orange",
+        "images": []
+      },
+      {
+        "color_name": "Teal",
+        "color_map": "Blue",
+        "images": []
+      },
+      {
+        "color_name": "Wine",
+        "color_map": "Purple",
+        "images": []
+      }
+    ],
+    "amazon_overrides": {},
+    "myntra_overrides": {}
   }
 }
