@@ -100,16 +100,96 @@ DEFAULT_BULLETS = [
     "4. Easy Care & Lasting Style: Durable stitching and long-lasting fabric quality.",
 ]
 
-# Exact SEO-researched Generic Keywords from original app.py
 SEO_RESEARCHED_GENERIC_KEYWORDS = (
     "two piece suit set coord dress stylish co ord sets cord coords dresses a line neck ords "
     "long salwar trendy new printed latest design traditional suits ladies daily rayon festive "
     "kutis indian kutties v kurthi fashion mul weddings floral print"
 )
 
+# Default Meesho Size Chart (per size in inches; Dupatta Length in meters)
+MEESHO_DEFAULT_SIZE_CHART = {
+    "S": {
+        "Variation": "S",
+        "Bust Size": "36",
+        "Kurta Waist Size": "33",
+        "Kurta Hip Size": "38",
+        "Shoulder Size": "14",
+        "Kurta Length Size": "44",
+        "Top Length Size": "44",
+        "Bottom Length Size": "37",
+        "Bottom Waist Size": "28",
+        "Bottom Hip Size": "38",
+        "Dupatta Length Size": "2.1",
+    },
+    "M": {
+        "Variation": "M",
+        "Bust Size": "38",
+        "Kurta Waist Size": "35",
+        "Kurta Hip Size": "40",
+        "Shoulder Size": "14.5",
+        "Kurta Length Size": "44",
+        "Top Length Size": "44",
+        "Bottom Length Size": "37",
+        "Bottom Waist Size": "30",
+        "Bottom Hip Size": "40",
+        "Dupatta Length Size": "2.1",
+    },
+    "L": {
+        "Variation": "L",
+        "Bust Size": "40",
+        "Kurta Waist Size": "37",
+        "Kurta Hip Size": "42",
+        "Shoulder Size": "15",
+        "Kurta Length Size": "44",
+        "Top Length Size": "44",
+        "Bottom Length Size": "37",
+        "Bottom Waist Size": "32",
+        "Bottom Hip Size": "42",
+        "Dupatta Length Size": "2.1",
+    },
+    "XL": {
+        "Variation": "XL",
+        "Bust Size": "42",
+        "Kurta Waist Size": "39",
+        "Kurta Hip Size": "44",
+        "Shoulder Size": "15.5",
+        "Kurta Length Size": "44",
+        "Top Length Size": "44",
+        "Bottom Length Size": "37",
+        "Bottom Waist Size": "34",
+        "Bottom Hip Size": "44",
+        "Dupatta Length Size": "2.1",
+    },
+    "2XL": {
+        "Variation": "XXL",
+        "Bust Size": "44",
+        "Kurta Waist Size": "41",
+        "Kurta Hip Size": "46",
+        "Shoulder Size": "16",
+        "Kurta Length Size": "44",
+        "Top Length Size": "44",
+        "Bottom Length Size": "37",
+        "Bottom Waist Size": "36",
+        "Bottom Hip Size": "46",
+        "Dupatta Length Size": "2.1",
+    },
+    "3XL": {
+        "Variation": "3XL",
+        "Bust Size": "46",
+        "Kurta Waist Size": "43",
+        "Kurta Hip Size": "48",
+        "Shoulder Size": "16.5",
+        "Kurta Length Size": "44",
+        "Top Length Size": "44",
+        "Bottom Length Size": "37",
+        "Bottom Waist Size": "38",
+        "Bottom Hip Size": "48",
+        "Dupatta Length Size": "2.1",
+    },
+}
+
 
 def build_default_myntra_style_note(brand: str, raw_fabric: str, neck: str) -> str:
-    """Exact SEO-researched Myntra styleNote template from original app.py."""
     return (
         f"Step into elegance with this mesmerizing Kurta set by {brand}. "
         f"Whether you are heading to a family dinner or a festive celebration, the lush {raw_fabric} fabric "
@@ -139,8 +219,10 @@ def normalize_db_records(data):
             v["amazon_overrides"] = {}
         if "myntra_overrides" not in v:
             v["myntra_overrides"] = {}
+        if "meesho_overrides" not in v:
+            v["meesho_overrides"] = {}
 
-        for ovr_key in ("amazon_overrides", "myntra_overrides"):
+        for ovr_key in ("amazon_overrides", "myntra_overrides", "meesho_overrides"):
             v[ovr_key] = {
                 k2: val
                 for k2, val in v.get(ovr_key, {}).items()
@@ -318,7 +400,7 @@ LOW_CONFIDENCE_THRESHOLD = 0.80
 
 
 # ==============================================================================
-# DYNAMIC TEMPLATE INTROSPECTION & DROPDOWN EXTRACTOR
+# DYNAMIC TEMPLATE INTROSPECTION & DROPDOWN EXTRACTOR (AMAZON, MYNTRA, MEESHO)
 # ==============================================================================
 def _cells_from_range(ws, rng):
     rng = rng.replace("$", "")
@@ -374,11 +456,53 @@ def resolve_excel_range(wb, formula_str, product_type="KURTA"):
     return _values_from_reference(wb, f)
 
 
-def parse_marketplace_template(uploaded_file, platform="Amazon"):
+def _locate_meesho_fill_sheet(wb, template_subtype=""):
+    fill_sheets = [s for s in wb.sheetnames if "fill this" in s.lower()]
+    if not fill_sheets:
+        return wb.active
+    if template_subtype and "dupatta" in template_subtype.lower():
+        for s in fill_sheets:
+            if "dupatta" in s.lower():
+                return wb[s]
+    if template_subtype and "bottomwear" in template_subtype.lower():
+        for s in fill_sheets:
+            if "dupatta" not in s.lower():
+                return wb[s]
+    return wb[fill_sheets[0]]
+
+
+def _extract_meesho_validation_options(wb):
+    """Maps clean Meesho field names -> dropdown option lists from 'Validation Sheet' or data validations."""
+    opts_by_field = {}
+    val_sheets = [s for s in wb.sheetnames if "validation" in s.lower() or "master" in s.lower()]
+    for sname in val_sheets:
+        v_ws = wb[sname]
+        for c in range(1, v_ws.max_column + 1):
+            h1 = str(v_ws.cell(1, c).value or "").strip()
+            h2 = str(v_ws.cell(2, c).value or "").strip()
+            header_key = h1 if h1 and not h1.lower().startswith("field type") else h2
+            if not header_key:
+                continue
+            start_r = 3 if (h1 and not h1.lower().startswith("field type")) else 2
+            vals = [
+                str(v_ws.cell(r, c).value).strip()
+                for r in range(start_r, v_ws.max_row + 1)
+                if v_ws.cell(r, c).value is not None and str(v_ws.cell(r, c).value).strip() != ""
+            ]
+            if vals and header_key not in opts_by_field:
+                opts_by_field[header_key] = list(dict.fromkeys(vals))
+    return opts_by_field
+
+
+def parse_marketplace_template(uploaded_file, platform="Amazon", meesho_subtype=""):
     uploaded_file.seek(0)
     wb = openpyxl.load_workbook(uploaded_file, data_only=True)
 
-    if platform == "Myntra":
+    if platform == "Meesho":
+        ws = _locate_meesho_fill_sheet(wb, meesho_subtype)
+        header_row = 3
+        product_type = ""
+    elif platform == "Myntra":
         ws = wb["Kurta Sets"] if "Kurta Sets" in wb.sheetnames else (wb["Kurtas"] if "Kurtas" in wb.sheetnames else wb.active)
         header_row = 3
         product_type = ""
@@ -391,47 +515,57 @@ def parse_marketplace_template(uploaded_file, platform="Amazon"):
     col_to_header = {}
 
     for col in range(1, ws.max_column + 1):
-        val = ws.cell(row=header_row, column=col).value
-        if val:
-            h_name = str(val).strip()
-            if h_name not in schema:
+        raw_val = ws.cell(row=header_row, column=col).value
+        if raw_val:
+            h_name = str(raw_val).strip().splitlines()[0].strip() if platform == "Meesho" else str(raw_val).strip()
+            if h_name and h_name not in schema and not h_name.lower().startswith("fields + description"):
                 schema[h_name] = {"col_idx": col, "options": []}
                 col_to_header[col] = h_name
 
-    if ws.data_validations and ws.data_validations.dataValidation:
-        for dv in ws.data_validations.dataValidation:
-            if dv.type == "list" and dv.formula1:
-                opts = resolve_excel_range(wb, dv.formula1, product_type)
-                if opts:
-                    for cell_range in dv.sqref.ranges:
-                        for c_idx in range(cell_range.min_col, cell_range.max_col + 1):
-                            if c_idx in col_to_header:
-                                h_name = col_to_header[c_idx]
-                                if not schema[h_name]["options"]:
-                                    schema[h_name]["options"] = opts
+    if platform == "Meesho":
+        val_map = _extract_meesho_validation_options(wb)
+        for h_name, meta in schema.items():
+            if h_name in val_map:
+                meta["options"] = val_map[h_name]
+            elif val_map:
+                m = process.extractOne(h_name, list(val_map.keys()), scorer=fuzz.WRatio)
+                if m and m[1] >= 88:
+                    meta["options"] = val_map[m[0]]
+    else:
+        if ws.data_validations and ws.data_validations.dataValidation:
+            for dv in ws.data_validations.dataValidation:
+                if dv.type == "list" and dv.formula1:
+                    opts = resolve_excel_range(wb, dv.formula1, product_type)
+                    if opts:
+                        for cell_range in dv.sqref.ranges:
+                            for c_idx in range(cell_range.min_col, cell_range.max_col + 1):
+                                if c_idx in col_to_header:
+                                    h_name = col_to_header[c_idx]
+                                    if not schema[h_name]["options"]:
+                                        schema[h_name]["options"] = opts
 
-    for sname in wb.sheetnames:
-        if any(w in sname.lower() for w in ["valid", "drop", "master", "value"]):
-            v_ws = wb[sname]
-            for col in range(1, min(v_ws.max_column + 1, 150)):
-                v_head = v_ws.cell(row=1, column=col).value or v_ws.cell(row=2, column=col).value
-                if v_head:
-                    v_head_clean = str(v_head).strip()
-                    matched_key = None
-                    if v_head_clean in schema:
-                        matched_key = v_head_clean
-                    elif schema:
-                        m = process.extractOne(v_head_clean, list(schema.keys()), scorer=fuzz.WRatio)
-                        if m and m[1] >= 90:
-                            matched_key = m[0]
-                    if matched_key and not schema[matched_key]["options"]:
-                        opts = []
-                        for r in range(2, min(v_ws.max_row + 1, 500)):
-                            cval = v_ws.cell(row=r, column=col).value
-                            if cval is not None and str(cval).strip() and str(cval).strip() != v_head_clean:
-                                opts.append(str(cval).strip())
-                        if opts:
-                            schema[matched_key]["options"] = list(dict.fromkeys(opts))
+        for sname in wb.sheetnames:
+            if any(w in sname.lower() for w in ["valid", "drop", "master", "value"]):
+                v_ws = wb[sname]
+                for col in range(1, min(v_ws.max_column + 1, 150)):
+                    v_head = v_ws.cell(row=1, column=col).value or v_ws.cell(row=2, column=col).value
+                    if v_head:
+                        v_head_clean = str(v_head).strip()
+                        matched_key = None
+                        if v_head_clean in schema:
+                            matched_key = v_head_clean
+                        elif schema:
+                            m = process.extractOne(v_head_clean, list(schema.keys()), scorer=fuzz.WRatio)
+                            if m and m[1] >= 90:
+                                matched_key = m[0]
+                        if matched_key and not schema[matched_key]["options"]:
+                            opts = []
+                            for r in range(2, min(v_ws.max_row + 1, 500)):
+                                cval = v_ws.cell(row=r, column=col).value
+                                if cval is not None and str(cval).strip() and str(cval).strip() != v_head_clean:
+                                    opts.append(str(cval).strip())
+                            if opts:
+                                schema[matched_key]["options"] = list(dict.fromkeys(opts))
 
     uploaded_file.seek(0)
     return schema
@@ -474,22 +608,24 @@ DOMAIN_DROPDOWN_FALLBACKS = {
     "top pattern": ["Printed", "Embroidered", "Solid", "Self Design", "Woven Design"],
     "bottom pattern": ["Solid", "Printed", "Embroidered", "Self Design", "NA"],
     "wash care": ["Hand Wash", "Machine Wash", "Dry Clean"],
+    "net quantity (n)": ["Single", "Pack of 2", "Pack of 3"],
+    "stitch type": ["Stitched", "Semi-Stitched", "Unstitched"],
 }
 
 
 def extract_column_allowed_options(wb, ws, header_row, product_type="KURTA"):
-    """Collects allowed dropdown lists per header name from data validations and master/lookup sheets."""
+    """Collects allowed dropdown lists per header name from data validations and master/validation sheets."""
     col_to_header = {}
     header_options = {}
 
     for col in range(1, ws.max_column + 1):
         val = ws.cell(row=header_row, column=col).value
         if val is not None and str(val).strip() != "":
-            h_name = str(val).strip()
-            col_to_header[col] = h_name
-            header_options.setdefault(h_name, [])
+            h_name = str(val).strip().splitlines()[0].strip()
+            if h_name and not h_name.lower().startswith("fields + description"):
+                col_to_header[col] = h_name
+                header_options.setdefault(h_name, [])
 
-    # 1) Worksheet data validations (e.g., Amazon Template sheet)
     if ws.data_validations and ws.data_validations.dataValidation:
         for dv in ws.data_validations.dataValidation:
             if dv.type == "list" and dv.formula1:
@@ -501,22 +637,24 @@ def extract_column_allowed_options(wb, ws, header_row, product_type="KURTA"):
                             if h_name and not header_options[h_name]:
                                 header_options[h_name] = list(dict.fromkeys(opts))
 
-    # 2) Master / validation sheets (e.g., Myntra hidden 'masterdata' sheet)
     for sname in wb.sheetnames:
         if sname == ws.title:
             continue
         if any(w in sname.lower() for w in ["master", "valid", "drop", "value", "lookup"]):
             m_ws = wb[sname]
             for m_col in range(1, m_ws.max_column + 1):
+                h1 = str(m_ws.cell(1, m_col).value or "").strip()
+                h2 = str(m_ws.cell(2, m_col).value or "").strip()
+                md_hdr = h1 if h1 and not h1.lower().startswith("field type") else h2
+                start_r = 3 if (h1 and not h1.lower().startswith("field type")) else 2
                 vals = [
                     str(m_ws.cell(r, m_col).value).strip()
-                    for r in range(2, m_ws.max_row + 1)
+                    for r in range(start_r, m_ws.max_row + 1)
                     if m_ws.cell(r, m_col).value is not None and str(m_ws.cell(r, m_col).value).strip() != ""
                 ]
                 if not vals:
                     continue
                 unique_vals = list(dict.fromkeys(vals))
-                md_hdr = str(m_ws.cell(1, m_col).value or "").strip()
 
                 for h_name, existing_opts in header_options.items():
                     if existing_opts:
@@ -546,16 +684,13 @@ def find_nearest_dropdown_value(raw_val, allowed_options, field_hint=""):
     if not val_str:
         return raw_val
 
-    # Exact match
     if val_str in allowed_options:
         return val_str
 
-    # Case-insensitive match
     lower_map = {opt.lower(): opt for opt in allowed_options}
     if val_str.lower() in lower_map:
         return lower_map[val_str.lower()]
 
-    # Domain-specific candidate fallbacks (e.g., Casual -> Daily/Ethnic, Regular -> Machine Weave)
     hint_key = str(field_hint).strip().lower()
     for cand in DOMAIN_DROPDOWN_FALLBACKS.get(hint_key, []):
         if cand in allowed_options:
@@ -564,7 +699,6 @@ def find_nearest_dropdown_value(raw_val, allowed_options, field_hint=""):
             if hint_key == "weave type" and val_str.lower() in {"regular", "normal", "standard"}:
                 return cand
 
-    # Fuzzy match against allowed options
     best = process.extractOne(val_str, allowed_options, scorer=fuzz.WRatio)
     if best and best[1] >= 65:
         return best[0]
@@ -573,7 +707,7 @@ def find_nearest_dropdown_value(raw_val, allowed_options, field_hint=""):
     if best_sort and best_sort[1] >= 65:
         return best_sort[0]
 
-    for fallback_tok in ("NA", "Other"):
+    for fallback_tok in ("NA", "Other", "Free Size"):
         if fallback_tok in allowed_options:
             return fallback_tok
 
@@ -589,7 +723,7 @@ def sanitize_workbook_against_dropdowns(wb, ws, header_row, start_row, end_row, 
     for col in range(1, ws.max_column + 1):
         h_val = ws.cell(row=header_row, column=col).value
         if h_val is not None:
-            h_name = str(h_val).strip()
+            h_name = str(h_val).strip().splitlines()[0].strip()
             col_headers[col] = h_name
             if h_name in header_to_opts:
                 col_options[col] = header_to_opts[h_name]
@@ -621,9 +755,9 @@ def sanitize_workbook_against_dropdowns(wb, ws, header_row, start_row, end_row, 
 
 
 # ==============================================================================
-# ONE-WAY REACTIVE CASCADE: CORE ATTRIBUTES -> AMAZON & MYNTRA TABS
+# ONE-WAY REACTIVE CASCADE: CORE ATTRIBUTES -> AMAZON, MYNTRA & MEESHO
 # ==============================================================================
-def compute_baseline_template_maps(core_dict):
+def compute_baseline_template_maps(core_dict, meesho_subtype="Kurta with Dupatta & Bottomwear"):
     d_code = core_dict.get("design_code", "NewStyle")
     t_core = core_dict.get("title_core", "Floral Cotton Embroidered Kurta Set with Pants")
     raw_fab = core_dict.get("fabric", "Pure Cotton")
@@ -761,7 +895,50 @@ def compute_baseline_template_maps(core_dict):
         "Package Contains": pkg,
         "Net Quantity": "1",
     }
-    return amz_base, myn_base
+
+    has_dupatta = "dupatta" in (meesho_subtype or "").lower()
+    meesho_brand = "Kurti Villa"
+    meesho_base = {
+        "Product Name": f"{meesho_brand} - {t_core}",
+        "Meesho Price": sp,
+        "Wrong/Defective Return Discount(₹)": "0",
+        "MRP": mrp,
+        "GST %": "5",
+        "HSN ID": hsn,
+        "Net Weight (gms)": "350",
+        "Inventory": "100",
+        "Country of Origin": "India",
+        "Manufacturer Name": meesho_brand,
+        "Manufacturer Address": "3015, Third Floor, The Palladium Mall, Yogi Chowk, Surat, Gujarat - 395010",
+        "Manufacturer Pincode": "395010",
+        "Packer Name": meesho_brand,
+        "Packer Address": "3015, Third Floor, The Palladium Mall, Yogi Chowk, Surat, Gujarat - 395010",
+        "Packer Pincode": "395010",
+        "Importer Name": "Not Required",
+        "Importer Address": "Not Required",
+        "Importer Pincode": "Not Required",
+        "Bottom Type": "Pants",
+        "Bottomwear Fabric": raw_fab,
+        "Dupatta Fabric": raw_fab if has_dupatta else "NA",
+        "Fit/ Shape": shp,
+        "Generic Name": "Kurti With Dupatta & Bottomwear" if has_dupatta else "Kurti With Bottomwear",
+        "Kurta Fabric": raw_fab,
+        "Length": myn_len,
+        "Neck": nck,
+        "Net Quantity (N)": "Single",
+        "Occasion": occ,
+        "Pattern": pat,
+        "Print or Pattern Type": prt,
+        "Sleeve Length": slv,
+        "Stitch Type": "Stitched",
+        "Brand Name": meesho_brand,
+        "Brand": meesho_brand,
+        "Product Description": desc,
+        "Set Type": "Kurta with Dupatta and Bottomwear" if has_dupatta else "Kurta with Bottomwear",
+        "Sleeve Styling": "Regular",
+    }
+
+    return amz_base, myn_base, meesho_base
 
 
 def set_template_widget_value(platform_prefix, field_name, raw_value, schema_dict, allow_custom=False):
@@ -855,11 +1032,13 @@ def get_current_core_values():
     }
 
 
-def sync_all_core_to_templates(amz_schema, myn_schema, ai_amz_ovr=None, ai_myn_ovr=None, trust_custom=False):
+def sync_all_core_to_templates(amz_schema, myn_schema, meesho_schema=None, ai_amz_ovr=None, ai_myn_ovr=None, ai_meesho_ovr=None, trust_custom=False):
+    meesho_schema = meesho_schema or {}
     core_now = get_current_core_values()
-    amz_base, myn_base = compute_baseline_template_maps(core_now)
+    amz_base, myn_base, meesho_base = compute_baseline_template_maps(core_now)
     amz_ovr_keys = set(ai_amz_ovr.keys()) if (trust_custom and ai_amz_ovr) else set()
     myn_ovr_keys = set(ai_myn_ovr.keys()) if (trust_custom and ai_myn_ovr) else set()
+    meesho_ovr_keys = set(ai_meesho_ovr.keys()) if (trust_custom and ai_meesho_ovr) else set()
 
     if ai_amz_ovr:
         for k, v in ai_amz_ovr.items():
@@ -871,7 +1050,11 @@ def sync_all_core_to_templates(amz_schema, myn_schema, ai_amz_ovr=None, ai_myn_o
             if v is not None and str(v).strip() != "":
                 myn_base[k] = v
 
-    # Lock Generic Keywords and styleNote to the SEO-researched defaults unless manually overridden by user in DB
+    if ai_meesho_ovr:
+        for k, v in ai_meesho_ovr.items():
+            if v is not None and str(v).strip() != "":
+                meesho_base[k] = v
+
     if not trust_custom:
         amz_base["Generic Keywords"] = SEO_RESEARCHED_GENERIC_KEYWORDS
         myn_base["styleNote"] = build_default_myntra_style_note("PERVAS", core_now.get("fabric", "Pure Cotton"), core_now.get("neck", "V-Neck"))
@@ -894,12 +1077,22 @@ def sync_all_core_to_templates(amz_schema, myn_schema, ai_amz_ovr=None, ai_myn_o
         if val_to_set is not None:
             set_template_widget_value("myn", fname, val_to_set, myn_schema, allow_custom=(fname in myn_ovr_keys))
 
+    for fname in meesho_schema.keys():
+        val_to_set = meesho_base.get(fname, None)
+        if val_to_set is None:
+            m = process.extractOne(fname, list(meesho_base.keys()), scorer=fuzz.token_sort_ratio)
+            if m and m[1] >= 88:
+                val_to_set = meesho_base[m[0]]
+        if val_to_set is not None:
+            set_template_widget_value("meesho", fname, val_to_set, meesho_schema, allow_custom=(fname in meesho_ovr_keys))
+
 
 def on_core_field_change(core_field_name):
     amz_schema = st.session_state.get("amz_schema", {})
     myn_schema = st.session_state.get("myn_schema", {})
+    meesho_schema = st.session_state.get("meesho_schema", {})
     core_now = get_current_core_values()
-    amz_base, myn_base = compute_baseline_template_maps(core_now)
+    amz_base, myn_base, meesho_base = compute_baseline_template_maps(core_now)
 
     CORE_TO_AMZ_MAP = {
         "design_code": ["SKU", "Parent SKU", "Model Name", "Part Number", "Title", "Item Name"],
@@ -939,6 +1132,22 @@ def on_core_field_change(core_field_name):
         "description": ["Product Details"],
     }
 
+    CORE_TO_MEESHO_MAP = {
+        "title_core": ["Product Name"],
+        "fabric": ["Kurta Fabric", "Bottomwear Fabric", "Dupatta Fabric"],
+        "top_pattern": ["Pattern"],
+        "print_type": ["Print or Pattern Type"],
+        "neck": ["Neck"],
+        "sleeve_length": ["Sleeve Length"],
+        "shape": ["Fit/ Shape"],
+        "top_length": ["Length"],
+        "occasion": ["Occasion"],
+        "mrp": ["MRP"],
+        "selling_price": ["Meesho Price"],
+        "hsn": ["HSN ID"],
+        "description": ["Product Description"],
+    }
+
     for target_amz_col in CORE_TO_AMZ_MAP.get(core_field_name, []):
         if target_amz_col in amz_base:
             for s_col in amz_schema.keys():
@@ -951,8 +1160,15 @@ def on_core_field_change(core_field_name):
                 if s_col == target_myn_col or fuzz.token_sort_ratio(s_col, target_myn_col) >= 90:
                     set_template_widget_value("myn", s_col, myn_base[target_myn_col], myn_schema)
 
+    for target_m_col in CORE_TO_MEESHO_MAP.get(core_field_name, []):
+        if target_m_col in meesho_base:
+            for s_col in meesho_schema.keys():
+                if s_col == target_m_col or fuzz.token_sort_ratio(s_col, target_m_col) >= 90:
+                    set_template_widget_value("meesho", s_col, meesho_base[target_m_col], meesho_schema)
 
-def load_record_into_session_state(record, amz_schema, myn_schema, from_db=False):
+
+def load_record_into_session_state(record, amz_schema, myn_schema, meesho_schema=None, from_db=False):
+    meesho_schema = meesho_schema or {}
     st.session_state["core_design_code"] = record.get("design_code", "NewStyle")
     st.session_state["core_title_core"] = record.get("title_core", "Floral Cotton Embroidered Kurta Set with Pants")
     st.session_state["core_fabric_sel"] = match_value_to_list(record.get("fabric", "Pure Cotton"), DROPDOWNS["fabrics"], "Pure Cotton")
@@ -999,8 +1215,10 @@ def load_record_into_session_state(record, amz_schema, myn_schema, from_db=False
     sync_all_core_to_templates(
         amz_schema,
         myn_schema,
+        meesho_schema=meesho_schema,
         ai_amz_ovr=record.get("amazon_overrides", {}),
         ai_myn_ovr=record.get("myntra_overrides", {}),
+        ai_meesho_ovr=record.get("meesho_overrides", {}),
         trust_custom=from_db,
     )
 
@@ -1036,12 +1254,46 @@ def extract_archive(uploaded_archive):
     return "\n\n".join(texts), images
 
 
+class Pass1FlatSchema(BaseModel):
+    design_code: str = Field(description="SKU or Design code from text notes or archive filename")
+    title_core: str = Field(description="Unique core product title without brand name")
+    fabric: str
+    top_pattern: str
+    print_type: str
+    neck: str
+    sleeve_length: str
+    shape: str
+    top_length: str
+    weave: str
+    wash_care: str
+    occasion: str
+    mrp: int = Field(default=3999)
+    selling_price: int = Field(default=1499)
+    hsn: str = Field(default="62114210")
+    package_contains: str
+    sizes: list[str] = Field(default_factory=lambda: ["M", "L", "XL", "2XL", "3XL"])
+    description: str = Field(description="Unique 4-5 sentence product description for this garment")
+    bullet_points: list[str] = Field(description="4 to 5 unique Amazon bullet points for this style")
+    detected_color_names: list[str] = Field(description="List of color names seen in photos, e.g. ['Navy Blue', 'Maroon']")
+    low_confidence_fields: list[str] = Field(default_factory=list, description="Field names with confidence below 0.75")
+    confidence_notes: str = Field(default="", description="Brief note on confidence and any uncertain attributes")
+
+
+class Pass2FlatVerificationSchema(BaseModel):
+    verification_summary: str = Field(description="1-2 sentence summary of visual verification")
+    refined_title_core: str = Field(default="", description="Refined title_core if visual check changed details")
+    neck: str = Field(default="")
+    sleeve_length: str = Field(default="")
+    top_pattern: str = Field(default="")
+    print_type: str = Field(default="")
+    shape: str = Field(default="")
+    top_length: str = Field(default="")
+    package_contains: str = Field(default="")
+    low_confidence_fields: list[str] = Field(default_factory=list)
+    verification_notes: str = Field(default="")
+
+
 def run_gemini_two_pass_analysis(api_key, model_name, raw_text, images, amz_schema, myn_schema, archive_name=""):
-    """
-    Pass 1: Structured Pydantic extraction + unique per-style title, bullets, and description.
-    Pass 2: Visual verification pass checking garment photos against Pass 1 choices and calibrating confidence scores.
-    (Note: Generic Keywords and Myntra styleNote remain locked to the user's SEO-researched defaults.)
-    """
     client = genai.Client(api_key=api_key)
 
     compressed_imgs = []
@@ -1050,51 +1302,32 @@ def run_gemini_two_pass_analysis(api_key, model_name, raw_text, images, amz_sche
         im_copy.thumbnail((800, 800))
         compressed_imgs.append(im_copy)
 
-    amz_fields_spec = {
-        k: (v["options"][:40] if v["options"] else "Free Text")
-        for k, v in list(amz_schema.items())[:80]
-        if k not in ("Generic Keywords",)
-    }
-    myn_fields_spec = {
-        k: (v["options"][:40] if v["options"] else "Free Text")
-        for k, v in list(myn_schema.items())[:80]
-        if k not in ("styleNote",)
-    }
-
     pass1_prompt = f"""
-    You are an expert Indian ethnic wear catalog manager & e-commerce copywriter for Amazon.in and Myntra.
+    You are an expert Indian ethnic wear catalog manager for Amazon.in, Myntra, and Meesho.
     Analyze the attached product images and raw text notes from the archive '{archive_name}'.
 
     RAW TEXT NOTES FROM ARCHIVE:
-    {raw_text if raw_text else "No text file found. Infer all details from the archive name and product images."}
+    {raw_text[:2000] if raw_text else "No text file found. Infer all details from the archive name and product images."}
 
     BASE CATALOG DROPDOWN OPTIONS:
-- fabrics: {DROPDOWNS['fabrics'][:-1]}
-- top_patterns: {DROPDOWNS['top_patterns'][:-1]}
-- print_types: {DROPDOWNS['print_types'][:-1]}
-- neck_styles: {DROPDOWNS['neck_styles'][:-1]}
-- sleeve_lengths: {DROPDOWNS['sleeve_lengths'][:-1]}
-- shapes: {DROPDOWNS['shapes'][:-1]}
-- top_lengths: {DROPDOWNS['top_lengths'][:-1]}
-- weave_types: {DROPDOWNS['weave_types'][:-1]}
-- wash_cares: {DROPDOWNS['wash_cares'][:-1]}
-- occasions: {DROPDOWNS['occasions'][:-1]}
-- packages: {DROPDOWNS['packages'][:-1]}
-- colors: {DROPDOWNS['colors'][:-1]}
-- amazon_color_maps: {DROPDOWNS['amazon_color_maps']}
-
-    AMAZON TEMPLATE FIELDS & ALLOWED DROPDOWNS:
-    {json.dumps(amz_fields_spec) if amz_fields_spec else "No custom Amazon template loaded."}
-
-    MYNTRA TEMPLATE FIELDS & ALLOWED DROPDOWNS:
-    {json.dumps(myn_fields_spec) if myn_fields_spec else "No custom Myntra template loaded."}
+    - fabrics: {DROPDOWNS['fabrics'][:-1]}
+    - top_patterns: {DROPDOWNS['top_patterns'][:-1]}
+    - print_types: {DROPDOWNS['print_types'][:-1]}
+    - neck_styles: {DROPDOWNS['neck_styles'][:-1]}
+    - sleeve_lengths: {DROPDOWNS['sleeve_lengths'][:-1]}
+    - shapes: {DROPDOWNS['shapes'][:-1]}
+    - top_lengths: {DROPDOWNS['top_lengths'][:-1]}
+    - weave_types: {DROPDOWNS['weave_types'][:-1]}
+    - wash_cares: {DROPDOWNS['wash_cares'][:-1]}
+    - occasions: {DROPDOWNS['occasions'][:-1]}
+    - packages: {DROPDOWNS['packages'][:-1]}
+    - colors: {DROPDOWNS['colors'][:-1]}
 
     CRITICAL INSTRUCTIONS:
-1. Extract 'design_code' from SKU/Design name in text or archive filename (cleanly formatted, e.g., 'Bansari').
-2. Identify ALL distinct color variants shown across the uploaded images in 'detected_colors'.
-3. Write a UNIQUE, specific 'title_core', 'description', and 4-5 'bullet_points' tailored to the exact visual details in the photos (mention specific embroidery/print placement, neckline, border details, pant/dupatta styling, and occasion).
-4. Provide realistic confidence scores (0.0 to 1.0) in 'field_confidences' for each core attribute. If an attribute is occluded, ambiguous in the photo, or missing from notes (e.g., fabric or wash_care when no text notes exist), set confidence < 0.75.
-5. Populate 'amazon_overrides' and 'myntra_overrides' for any additional template columns loaded (do NOT override Generic Keywords or styleNote).
+    1. Extract 'design_code' from SKU/Design name in text or archive filename (cleanly formatted, e.g., 'Bansari').
+    2. Identify ALL distinct color variants shown across the uploaded images in 'detected_color_names'.
+    3. Write a UNIQUE, specific 'title_core', 'description', and 4-5 'bullet_points' tailored to the exact visual details in the photos.
+    4. Put uncertain or hard-to-verify field names in 'low_confidence_fields' and explain in 'confidence_notes'.
     """
 
     resp1 = client.models.generate_content(
@@ -1102,97 +1335,75 @@ def run_gemini_two_pass_analysis(api_key, model_name, raw_text, images, amz_sche
         contents=[pass1_prompt] + compressed_imgs,
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
-            response_schema=Pass1ExtractionSchema,
+            response_schema=Pass1FlatSchema,
             temperature=0.15,
         ),
     )
-    pass1_data: Pass1ExtractionSchema = Pass1ExtractionSchema.model_validate_json(resp1.text)
+    p1 = Pass1FlatSchema.model_validate_json(resp1.text)
 
+    low_set = set(p1.low_confidence_fields or [])
     conf_map = {
-        fc.field_name: {"confidence": round(float(fc.confidence), 2), "reason": fc.reason}
-        for fc in pass1_data.field_confidences
+        fname: {
+            "confidence": 0.55 if fname in low_set else 0.90,
+            "reason": p1.confidence_notes or ("Flagged as uncertain" if fname in low_set else "Verified in Pass 1"),
+        }
+        for fname in [
+            "fabric", "top_pattern", "print_type", "neck", "sleeve_length",
+            "shape", "top_length", "weave", "wash_care", "occasion", "package_contains"
+        ]
     }
-    amz_ovr_dict = {
-        pair.column_name: pair.value
-        for pair in pass1_data.amazon_overrides
-        if pair.column_name != "Generic Keywords"
-    }
-    myn_ovr_dict = {
-        pair.column_name: pair.value
-        for pair in pass1_data.myntra_overrides
-        if pair.column_name != "styleNote"
-    }
+
+    color_variants = []
+    for cname_raw in (p1.detected_color_names or ["White"]):
+        cname = match_value_to_list(cname_raw, DROPDOWNS["colors"], "White")
+        cmap = COLOR_MAPPER.get(cname, "White")
+        if cmap not in DROPDOWNS["amazon_color_maps"]:
+            cmap = match_value_to_list(cmap, DROPDOWNS["amazon_color_maps"], "White")
+        color_variants.append({"color_name": cname, "color_map": cmap, "images": []})
 
     draft_record = {
-        "design_code": pass1_data.design_code,
-        "title_core": pass1_data.title_core,
-        "fabric": pass1_data.fabric,
-        "top_pattern": pass1_data.top_pattern,
-        "print_type": pass1_data.print_type,
-        "neck": pass1_data.neck,
-        "sleeve_length": pass1_data.sleeve_length,
-        "shape": pass1_data.shape,
-        "top_length": pass1_data.top_length,
-        "weave": pass1_data.weave,
-        "wash_care": pass1_data.wash_care,
-        "occasion": pass1_data.occasion,
-        "mrp": pass1_data.mrp,
-        "selling_price": pass1_data.selling_price,
-        "hsn": pass1_data.hsn,
-        "package_contains": pass1_data.package_contains,
-        "sizes": pass1_data.sizes,
-        "description": pass1_data.description,
-        "bullet_points": pass1_data.bullet_points,
-        "color_variants": [
-            {
-                "color_name": match_value_to_list(dc.color_name, DROPDOWNS["colors"], "White"),
-                "color_map": match_value_to_list(dc.color_map, DROPDOWNS["amazon_color_maps"], "White"),
-                "images": [],
-            }
-            for dc in pass1_data.detected_colors
-        ] or [{"color_name": "White", "color_map": "White", "images": []}],
+        "design_code": p1.design_code,
+        "title_core": p1.title_core,
+        "fabric": p1.fabric,
+        "top_pattern": p1.top_pattern,
+        "print_type": p1.print_type,
+        "neck": p1.neck,
+        "sleeve_length": p1.sleeve_length,
+        "shape": p1.shape,
+        "top_length": p1.top_length,
+        "weave": p1.weave,
+        "wash_care": p1.wash_care,
+        "occasion": p1.occasion,
+        "mrp": p1.mrp,
+        "selling_price": p1.selling_price,
+        "hsn": p1.hsn,
+        "package_contains": p1.package_contains,
+        "sizes": p1.sizes,
+        "description": p1.description,
+        "bullet_points": p1.bullet_points,
+        "color_variants": color_variants,
         "field_confidences": conf_map,
-        "amazon_overrides": amz_ovr_dict,
-        "myntra_overrides": myn_ovr_dict,
+        "amazon_overrides": {},
+        "myntra_overrides": {},
+        "meesho_overrides": {},
         "verification_summary": "Pass 1 complete.",
     }
 
-    # --------------------------------------------------------------------------
-    # PASS 2: VISUAL VERIFICATION PASS AGAINST IMAGES
-    # --------------------------------------------------------------------------
     if compressed_imgs:
-        pass1_summary_for_verify = {
-            k: draft_record[k]
-            for k in [
-                "title_core", "fabric", "top_pattern", "print_type", "neck",
-                "sleeve_length", "shape", "top_length", "package_contains", "occasion"
-            ]
-        }
         pass2_prompt = f"""
         You are performing a strict SECOND-PASS VISUAL QUALITY AUDIT on an AI-generated apparel listing.
         Carefully inspect the attached garment photos and verify the Pass 1 choices below:
 
         PASS 1 EXTRACTED ATTRIBUTES:
-        {json.dumps(pass1_summary_for_verify, indent=2)}
-
-        ALLOWED DROPDOWN VALUES:
-- fabrics: {DROPDOWNS['fabrics'][:-1]}
-- top_patterns: {DROPDOWNS['top_patterns'][:-1]}
-- print_types: {DROPDOWNS['print_types'][:-1]}
-- neck_styles: {DROPDOWNS['neck_styles'][:-1]}
-- sleeve_lengths: {DROPDOWNS['sleeve_lengths'][:-1]}
-- shapes: {DROPDOWNS['shapes'][:-1]}
-- top_lengths: {DROPDOWNS['top_lengths'][:-1]}
-- packages: {DROPDOWNS['packages'][:-1]}
-- occasions: {DROPDOWNS['occasions'][:-1]}
+        {json.dumps({k: draft_record[k] for k in ["title_core", "neck", "sleeve_length", "top_pattern", "print_type", "shape", "top_length", "package_contains"]}, indent=2)}
 
         AUDIT CHECKLIST:
-1. Look closely at the neckline (e.g. V-Neck vs Round Neck vs Keyhole Neck vs Mandarin Collar).
-2. Check sleeve length (Sleeveless vs Short vs Three-Quarter vs Long Sleeves).
-3. Check if a Dupatta or Bottom (Pant/Palazzo/Sharara) is actually visible in the photos or mentioned in notes: '{raw_text[:300]}'.
-4. Check whether the garment surface has actual embroidery/sequin work ('Embroidered') or flat print ('Printed').
-5. Check silhouette ('Straight' vs 'A-Line' vs 'Anarkali' vs 'Flared') and length ('Short / Hip Length' vs 'Knee Length' vs 'Calf Length').
-6. For every audited field, return the verified_value, an honest confidence score (0.0 to 1.0 - lower it below 0.75 if hard to tell from the image), and a brief verification_note.
+        1. Look closely at the neckline (e.g. V-Neck vs Round Neck vs Keyhole Neck vs Mandarin Collar).
+        2. Check sleeve length (Sleeveless vs Short vs Three-Quarter vs Long Sleeves).
+        3. Check if a Dupatta or Bottom (Pant/Palazzo/Sharara) is visible in the photos or mentioned in notes: '{raw_text[:300]}'.
+        4. Check whether the garment surface has actual embroidery/sequin work ('Embroidered') or flat print ('Printed').
+        5. Check silhouette ('Straight' vs 'A-Line' vs 'Anarkali' vs 'Flared') and length ('Short / Hip Length' vs 'Knee Length' vs 'Calf Length').
+        Return any corrected values and list uncertain fields in 'low_confidence_fields'.
         """
         try:
             resp2 = client.models.generate_content(
@@ -1200,31 +1411,34 @@ def run_gemini_two_pass_analysis(api_key, model_name, raw_text, images, amz_sche
                 contents=[pass2_prompt] + compressed_imgs,
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    response_schema=Pass2VerificationSchema,
+                    response_schema=Pass2FlatVerificationSchema,
                     temperature=0.1,
                 ),
             )
-            pass2_data: Pass2VerificationSchema = Pass2VerificationSchema.model_validate_json(resp2.text)
-            draft_record["verification_summary"] = pass2_data.verification_summary
-            if pass2_data.refined_title_core:
-                draft_record["title_core"] = pass2_data.refined_title_core
+            p2 = Pass2FlatVerificationSchema.model_validate_json(resp2.text)
+            draft_record["verification_summary"] = p2.verification_summary
+            if p2.refined_title_core:
+                draft_record["title_core"] = p2.refined_title_core
 
-            for corr in pass2_data.corrections_and_confidences:
-                fname = corr.field_name
-                if fname in draft_record and corr.verified_value:
-                    draft_record[fname] = corr.verified_value
-                draft_record["field_confidences"][fname] = {
-                    "confidence": round(float(corr.confidence), 2),
-                    "reason": corr.verification_note,
+            for fld in ["neck", "sleeve_length", "top_pattern", "print_type", "shape", "top_length", "package_contains"]:
+                val2 = getattr(p2, fld, "")
+                if val2:
+                    draft_record[fld] = val2
+
+            p2_low = set(p2.low_confidence_fields or [])
+            for fld in draft_record["field_confidences"]:
+                is_low = fld in p2_low
+                draft_record["field_confidences"][fld] = {
+                    "confidence": 0.55 if is_low else 0.92,
+                    "reason": p2.verification_notes or draft_record["verification_summary"],
                 }
         except Exception as e:
-            draft_record["verification_summary"] = f"Pass 1 complete (Pass 2 skipped: {e})"
+            draft_record["verification_summary"] = f"Pass 1 complete (Pass 2 fallback: {e})"
 
     return draft_record
 
 
 def render_conf_badge(field_key: str) -> str:
-    """Returns a visual confidence indicator for the field label."""
     conf_dict = st.session_state.get("active_field_confidences", {})
     if field_key not in conf_dict:
         return ""
@@ -1237,7 +1451,6 @@ def render_conf_badge(field_key: str) -> str:
 
 
 def save_current_form_to_db():
-    """Saves the current session_state form values into `db` and returns the saved design_code."""
     core_final = get_current_core_values()
     d_code = core_final["design_code"].strip() or "NewStyle"
     sz_list = core_final["sizes"]
@@ -1266,11 +1479,15 @@ def save_current_form_to_db():
 
     amz_schema_now = st.session_state.get("amz_schema", {})
     myn_schema_now = st.session_state.get("myn_schema", {})
+    meesho_schema_now = st.session_state.get("meesho_schema", {})
+
     existing_amz_ovr = db.get(d_code, {}).get("amazon_overrides", {})
     existing_myn_ovr = db.get(d_code, {}).get("myntra_overrides", {})
+    existing_meesho_ovr = db.get(d_code, {}).get("meesho_overrides", {})
 
     amz_override_inputs = st.session_state.get("current_amz_override_inputs", {})
     myn_override_inputs = st.session_state.get("current_myn_override_inputs", {})
+    meesho_override_inputs = st.session_state.get("current_meesho_override_inputs", {})
 
     clean_amz_ovr = (
         {k: v for k, v in amz_override_inputs.items() if str(v).strip() != ""}
@@ -1280,6 +1497,10 @@ def save_current_form_to_db():
         {k: v for k, v in myn_override_inputs.items() if str(v).strip() != ""}
         if myn_schema_now else existing_myn_ovr
     )
+    clean_meesho_ovr = (
+        {k: v for k, v in meesho_override_inputs.items() if str(v).strip() != ""}
+        if meesho_schema_now else existing_meesho_ovr
+    )
 
     db[d_code] = {
         **core_final,
@@ -1288,6 +1509,7 @@ def save_current_form_to_db():
         "color_variants": updated_color_variants,
         "amazon_overrides": clean_amz_ovr,
         "myntra_overrides": clean_myn_ovr,
+        "meesho_overrides": clean_meesho_ovr,
     }
     save_db(db)
     return d_code
@@ -1322,13 +1544,14 @@ with st.sidebar:
         gemini_model = st.text_input("Enter Custom Model ID", value="gemini-3.5-flash-lite")
     else:
         gemini_model = model_choice
-        
+
     st.markdown("---")
     st.subheader("📑 Load Master Templates")
-    st.caption("Upload your Amazon & Myntra templates here so the Review Screen's Advanced section can display and prefill every field and dropdown.")
+    st.caption("Upload Amazon, Myntra, and Meesho templates here so dropdowns and fields are available across the app.")
 
     tpl_amz_sidebar = st.file_uploader("Amazon Master Template (.xlsm/.xlsx)", type=["xlsm", "xlsx"], key="sb_amz_tpl")
     tpl_myn_sidebar = st.file_uploader("Myntra Master Template (.xlsx)", type=["xlsx"], key="sb_myn_tpl")
+    tpl_meesho_sidebar = st.file_uploader("Meesho Template (.xlsx)", type=["xlsx"], key="sb_meesho_tpl")
 
     if tpl_amz_sidebar:
         if st.session_state.get("loaded_amz_tpl_name") != tpl_amz_sidebar.name:
@@ -1344,8 +1567,16 @@ with st.sidebar:
                 st.session_state["loaded_myn_tpl_name"] = tpl_myn_sidebar.name
         st.success(f"Myntra: {len(st.session_state.get('myn_schema', {}))} fields loaded")
 
+    if tpl_meesho_sidebar:
+        if st.session_state.get("loaded_meesho_tpl_name") != tpl_meesho_sidebar.name:
+            with st.spinner("Extracting Meesho columns & dropdowns..."):
+                st.session_state["meesho_schema"] = parse_marketplace_template(tpl_meesho_sidebar, "Meesho")
+                st.session_state["loaded_meesho_tpl_name"] = tpl_meesho_sidebar.name
+        st.success(f"Meesho: {len(st.session_state.get('meesho_schema', {}))} fields loaded")
+
 amz_schema = st.session_state.get("amz_schema", {})
 myn_schema = st.session_state.get("myn_schema", {})
+meesho_schema = st.session_state.get("meesho_schema", {})
 
 st.title("👗 Apparel Catalog & Multi-Marketplace Hub (V3 AI)")
 
@@ -1372,7 +1603,7 @@ with st.expander("🚀 **Bulk AI Archive Ingestion (Drop 10–20 `.zip` / `.rar`
         process_bulk_btn = st.button(
             f"🪄 Process {len(bulk_archives) if bulk_archives else ''} Archive(s) into Queue",
             type="primary",
-            use_container_width=True,
+            width="stretch",
             disabled=not bulk_archives,
         )
 
@@ -1419,7 +1650,7 @@ with st.expander("🚀 **Bulk AI Archive Ingestion (Drop 10–20 `.zip` / `.rar`
                 st.session_state["active_queue_mode"] = True
                 st.session_state["last_extracted_imgs"] = active_draft["images"]
                 st.session_state["last_extracted_txt"] = active_draft["raw_text"]
-                load_record_into_session_state(active_draft["record"], amz_schema, myn_schema)
+                load_record_into_session_state(active_draft["record"], amz_schema, myn_schema, meesho_schema)
                 st.toast(f"Loaded {len(new_drafts)} drafts into the Review Queue!", icon="🚀")
                 st.rerun()
 
@@ -1449,40 +1680,40 @@ with st.expander("🚀 **Bulk AI Archive Ingestion (Drop 10–20 `.zip` / `.rar`
             st.session_state["active_queue_mode"] = True
             st.session_state["last_extracted_imgs"] = active_draft["images"]
             st.session_state["last_extracted_txt"] = active_draft["raw_text"]
-            load_record_into_session_state(active_draft["record"], amz_schema, myn_schema)
+            load_record_into_session_state(active_draft["record"], amz_schema, myn_schema, meesho_schema)
             st.rerun()
 
-        if q_cols[1].button("⬅️ Prev Draft", use_container_width=True, disabled=st.session_state["queue_idx"] <= 0):
+        if q_cols[1].button("⬅️ Prev Draft", width="stretch", disabled=st.session_state["queue_idx"] <= 0):
             st.session_state["queue_idx"] -= 1
             active_draft = q_list[st.session_state["queue_idx"]]
             st.session_state["show_add_modal"] = True
             st.session_state["active_queue_mode"] = True
             st.session_state["last_extracted_imgs"] = active_draft["images"]
             st.session_state["last_extracted_txt"] = active_draft["raw_text"]
-            load_record_into_session_state(active_draft["record"], amz_schema, myn_schema)
+            load_record_into_session_state(active_draft["record"], amz_schema, myn_schema, meesho_schema)
             st.rerun()
 
-        if q_cols[2].button("➡️ Next Draft", use_container_width=True, disabled=st.session_state["queue_idx"] >= len(q_list) - 1):
+        if q_cols[2].button("➡️ Next Draft", width="stretch", disabled=st.session_state["queue_idx"] >= len(q_list) - 1):
             st.session_state["queue_idx"] += 1
             active_draft = q_list[st.session_state["queue_idx"]]
             st.session_state["show_add_modal"] = True
             st.session_state["active_queue_mode"] = True
             st.session_state["last_extracted_imgs"] = active_draft["images"]
             st.session_state["last_extracted_txt"] = active_draft["raw_text"]
-            load_record_into_session_state(active_draft["record"], amz_schema, myn_schema)
+            load_record_into_session_state(active_draft["record"], amz_schema, myn_schema, meesho_schema)
             st.rerun()
 
-        if q_cols[3].button("🔍 Open Review", use_container_width=True):
+        if q_cols[3].button("🔍 Open Review", width="stretch"):
             active_draft = q_list[st.session_state["queue_idx"]]
             st.session_state["show_add_modal"] = True
             st.session_state["edit_product_key"] = None
             st.session_state["active_queue_mode"] = True
             st.session_state["last_extracted_imgs"] = active_draft["images"]
             st.session_state["last_extracted_txt"] = active_draft["raw_text"]
-            load_record_into_session_state(active_draft["record"], amz_schema, myn_schema)
+            load_record_into_session_state(active_draft["record"], amz_schema, myn_schema, meesho_schema)
             st.rerun()
 
-        if q_cols[4].button("🧹 Clear Queue", use_container_width=True):
+        if q_cols[4].button("🧹 Clear Queue", width="stretch"):
             st.session_state["draft_queue"] = []
             st.session_state["queue_idx"] = 0
             st.session_state["active_queue_mode"] = False
@@ -1495,16 +1726,16 @@ col_t1, col_t2, col_t3, col_t4 = st.columns([2, 1, 1, 1])
 with col_t1:
     st.subheader("📦 Master Catalog")
 with col_t2:
-    if st.button("➕ Add Single Product (Manual / AI)", use_container_width=True, type="primary"):
+    if st.button("➕ Add Single Product (Manual / AI)", width="stretch", type="primary"):
         st.session_state["show_add_modal"] = True
         st.session_state["edit_product_key"] = None
         st.session_state["active_queue_mode"] = False
         st.session_state["last_extracted_imgs"] = []
         st.session_state["last_extracted_txt"] = ""
-        load_record_into_session_state({}, amz_schema, myn_schema)
+        load_record_into_session_state({}, amz_schema, myn_schema, meesho_schema)
         st.rerun()
 with col_t3:
-    if st.button("🗑️ Delete Selected", use_container_width=True):
+    if st.button("🗑️ Delete Selected", width="stretch"):
         st.session_state["trigger_delete"] = True
 with col_t4:
     catalog_json_str = json.dumps(db, indent=2)
@@ -1513,7 +1744,7 @@ with col_t4:
         data=catalog_json_str,
         file_name="catalog_db.json",
         mime="application/json",
-        use_container_width=True,
+        width="stretch",
     )
 
 
@@ -1529,7 +1760,7 @@ if st.session_state.get("show_add_modal", False) or st.session_state.get("edit_p
         curr_rec = db[edit_key]
         st.session_state["last_extracted_imgs"] = []
         st.session_state["last_extracted_txt"] = ""
-        load_record_into_session_state(curr_rec, amz_schema, myn_schema, from_db=True)
+        load_record_into_session_state(curr_rec, amz_schema, myn_schema, meesho_schema, from_db=True)
         st.session_state["loaded_edit_key"] = edit_key
 
     st.markdown("---")
@@ -1543,7 +1774,6 @@ if st.session_state.get("show_add_modal", False) or st.session_state.get("edit_p
     else:
         st.info(f"✏️ **{'Editing Style: ' + edit_key if is_edit else 'Review & Add Style to Catalog'}**")
 
-    # Highlight Low-Confidence Fields Banner at the Top
     conf_map_now = st.session_state.get("active_field_confidences", {})
     low_conf_items = [
         (k, v.get("confidence", 1.0), v.get("reason", ""))
@@ -1560,7 +1790,6 @@ if st.session_state.get("show_add_modal", False) or st.session_state.get("edit_p
             "⚠️ **Low-Confidence AI Fields Flagged for Your Review:** " + "  •  ".join(low_lines)
         )
 
-    # SIDE-BY-SIDE VIEW: LEFT = PHOTOS & ARCHIVE UPLOADER | RIGHT = AI CHOICES & COPY
     left_pane, right_pane = st.columns([1.15, 1.85], gap="large")
 
     with left_pane:
@@ -1568,7 +1797,7 @@ if st.session_state.get("show_add_modal", False) or st.session_state.get("edit_p
 
         with st.expander("📂 Drop Single Archive (.zip / .rar) to Auto-Fill", expanded=False):
             single_arch = st.file_uploader("Upload Single .zip/.rar", type=["zip", "rar"], key="single_arch_up")
-            if st.button("🪄 Run 2-Pass AI on Archive", use_container_width=True):
+            if st.button("🪄 Run 2-Pass AI on Archive", width="stretch"):
                 if not single_arch:
                     st.warning("Upload a .zip or .rar archive first.")
                 elif not gemini_api_key:
@@ -1587,7 +1816,7 @@ if st.session_state.get("show_add_modal", False) or st.session_state.get("edit_p
                             myn_schema=myn_schema,
                             archive_name=single_arch.name,
                         )
-                        load_record_into_session_state(ai_rec, amz_schema, myn_schema)
+                        load_record_into_session_state(ai_rec, amz_schema, myn_schema, meesho_schema)
                         st.rerun()
 
         imgs_preview = st.session_state.get("last_extracted_imgs", [])
@@ -1600,12 +1829,12 @@ if st.session_state.get("show_add_modal", False) or st.session_state.get("edit_p
                 horizontal=True,
                 key="review_img_selector",
             )
-            st.image(imgs_preview[sel_img_idx][1], caption=imgs_preview[sel_img_idx][0], use_container_width=True)
+            st.image(imgs_preview[sel_img_idx][1], caption=imgs_preview[sel_img_idx][0], width="stretch")
 
             if len(imgs_preview) > 1:
                 thumb_cols = st.columns(min(len(imgs_preview), 5))
                 for idx_t, (tname, tobj) in enumerate(imgs_preview[:5]):
-                    thumb_cols[idx_t].image(tobj, caption=f"#{idx_t + 1}", use_container_width=True)
+                    thumb_cols[idx_t].image(tobj, caption=f"#{idx_t + 1}", width="stretch")
         else:
             url_list = []
             for cv in st.session_state.get("temp_colors", []):
@@ -1614,7 +1843,7 @@ if st.session_state.get("show_add_modal", False) or st.session_state.get("edit_p
                         url_list.append(u.strip())
             if url_list:
                 sel_u = st.selectbox("Inspect Catalog Image URL", url_list)
-                st.image(sel_u, use_container_width=True)
+                st.image(sel_u, width="stretch")
             else:
                 st.info("No product photos loaded for preview. Upload an archive or add image URLs on the right.")
 
@@ -1722,14 +1951,19 @@ if st.session_state.get("show_add_modal", False) or st.session_state.get("edit_p
                 st.rerun()
 
     # --------------------------------------------------------------------------
-    # ADVANCED SECTION: FULL 100+ MARKETPLACE TEMPLATE FIELDS
+    # ADVANCED SECTION: FULL MARKETPLACE TEMPLATE FIELDS (AMAZON, MYNTRA, MEESHO)
     # --------------------------------------------------------------------------
     amz_override_inputs = {}
     myn_override_inputs = {}
-    with st.expander(f"⚙️ **Advanced: Full 100+ Marketplace Template Fields (Amazon: {len(amz_schema)} | Myntra: {len(myn_schema)})**", expanded=False):
-        adv_tab_amz, adv_tab_myn = st.tabs([
+    meesho_override_inputs = {}
+    with st.expander(
+        f"⚙️ **Advanced: Marketplace Template Fields (Amazon: {len(amz_schema)} | Myntra: {len(myn_schema)} | Meesho: {len(meesho_schema)})**",
+        expanded=False,
+    ):
+        adv_tab_amz, adv_tab_myn, adv_tab_meesho = st.tabs([
             f"📦 All Amazon Template Fields ({len(amz_schema)})",
             f"👗 All Myntra Template Fields ({len(myn_schema)})",
+            f"🛍️ All Meesho Template Fields ({len(meesho_schema)})",
         ])
         with adv_tab_amz:
             if not amz_schema:
@@ -1747,8 +1981,17 @@ if st.session_state.get("show_add_modal", False) or st.session_state.get("edit_p
                 for idx, (fname, fmeta) in enumerate(myn_schema.items()):
                     myn_override_inputs[fname] = render_template_field(myn_grid[idx % 3], "myn", "👗", fname, fmeta)
 
+        with adv_tab_meesho:
+            if not meesho_schema:
+                st.info("👈 Upload your **Meesho Template (.xlsx)** in the left sidebar to unlock all Meesho columns and dropdowns.")
+            else:
+                meesho_grid = st.columns(3)
+                for idx, (fname, fmeta) in enumerate(meesho_schema.items()):
+                    meesho_override_inputs[fname] = render_template_field(meesho_grid[idx % 3], "meesho", "🛍️", fname, fmeta)
+
     st.session_state["current_amz_override_inputs"] = amz_override_inputs
     st.session_state["current_myn_override_inputs"] = myn_override_inputs
+    st.session_state["current_meesho_override_inputs"] = meesho_override_inputs
 
     # --------------------------------------------------------------------------
     # REVIEW SCREEN SAVE / QUEUE CONTROLS
@@ -1757,7 +2000,7 @@ if st.session_state.get("show_add_modal", False) or st.session_state.get("edit_p
     if in_queue_mode:
         qc1, qc2, qc3, qc4 = st.columns([1.8, 1.2, 1.2, 1.2])
         with qc1:
-            if st.button("✅ Approve & Save to Catalog (Next)", type="primary", use_container_width=True):
+            if st.button("✅ Approve & Save to Catalog (Next)", type="primary", width="stretch"):
                 saved_code = save_current_form_to_db()
                 q_idx = st.session_state["queue_idx"]
                 st.session_state["draft_queue"][q_idx]["status"] = "Approved"
@@ -1774,23 +2017,23 @@ if st.session_state.get("show_add_modal", False) or st.session_state.get("edit_p
                     nxt_d = st.session_state["draft_queue"][next_pending]
                     st.session_state["last_extracted_imgs"] = nxt_d["images"]
                     st.session_state["last_extracted_txt"] = nxt_d["raw_text"]
-                    load_record_into_session_state(nxt_d["record"], amz_schema, myn_schema)
+                    load_record_into_session_state(nxt_d["record"], amz_schema, myn_schema, meesho_schema)
                 else:
                     st.session_state["show_add_modal"] = False
                     st.session_state["active_queue_mode"] = False
                 st.rerun()
         with qc2:
-            if st.button("⏭️ Skip for Now", use_container_width=True):
+            if st.button("⏭️ Skip for Now", width="stretch"):
                 q_idx = st.session_state["queue_idx"]
                 if q_idx < len(st.session_state["draft_queue"]) - 1:
                     st.session_state["queue_idx"] += 1
                     nxt_d = st.session_state["draft_queue"][st.session_state["queue_idx"]]
                     st.session_state["last_extracted_imgs"] = nxt_d["images"]
                     st.session_state["last_extracted_txt"] = nxt_d["raw_text"]
-                    load_record_into_session_state(nxt_d["record"], amz_schema, myn_schema)
+                    load_record_into_session_state(nxt_d["record"], amz_schema, myn_schema, meesho_schema)
                 st.rerun()
         with qc3:
-            if st.button("🗑️ Discard Draft", use_container_width=True):
+            if st.button("🗑️ Discard Draft", width="stretch"):
                 q_idx = st.session_state["queue_idx"]
                 st.session_state["draft_queue"].pop(q_idx)
                 if not st.session_state["draft_queue"]:
@@ -1802,10 +2045,10 @@ if st.session_state.get("show_add_modal", False) or st.session_state.get("edit_p
                     nxt_d = st.session_state["draft_queue"][st.session_state["queue_idx"]]
                     st.session_state["last_extracted_imgs"] = nxt_d["images"]
                     st.session_state["last_extracted_txt"] = nxt_d["raw_text"]
-                    load_record_into_session_state(nxt_d["record"], amz_schema, myn_schema)
+                    load_record_into_session_state(nxt_d["record"], amz_schema, myn_schema, meesho_schema)
                 st.rerun()
         with qc4:
-            if st.button("Close Review Screen", use_container_width=True):
+            if st.button("Close Review Screen", width="stretch"):
                 st.session_state["show_add_modal"] = False
                 st.session_state["edit_product_key"] = None
                 st.session_state["loaded_edit_key"] = None
@@ -1813,7 +2056,7 @@ if st.session_state.get("show_add_modal", False) or st.session_state.get("edit_p
     else:
         save_c1, save_c2 = st.columns([1.5, 4])
         with save_c1:
-            if st.button("💾 Save Product to Catalog", type="primary", use_container_width=True):
+            if st.button("💾 Save Product to Catalog", type="primary", width="stretch"):
                 save_current_form_to_db()
                 st.session_state["show_add_modal"] = False
                 st.session_state["edit_product_key"] = None
@@ -1912,7 +2155,7 @@ else:
         },
         disabled=[c for c in df_catalog.columns if c != "Select"],
         hide_index=True,
-        use_container_width=True,
+        width="stretch",
     )
 
     selected_designs = edited_df[edited_df["Select"] == True]["Design Code"].tolist() if not edited_df.empty else []
@@ -1932,14 +2175,14 @@ else:
         act_c1, act_c2, _ = st.columns([1.5, 1.8, 3])
         sel_key = selected_designs[0]
         with act_c1:
-            if st.button(f"✏️ Edit Selected ({sel_key})", use_container_width=True):
+            if st.button(f"✏️ Edit Selected ({sel_key})", width="stretch"):
                 st.session_state["edit_product_key"] = sel_key
                 st.session_state["show_add_modal"] = False
                 st.session_state["active_queue_mode"] = False
                 st.session_state["loaded_edit_key"] = None
                 st.rerun()
         with act_c2:
-            if st.button(f"📑 Duplicate Style as Variant ({sel_key})", use_container_width=True):
+            if st.button(f"📑 Duplicate Style as Variant ({sel_key})", width="stretch"):
                 base_rec = copy.deepcopy(db[sel_key])
                 suffix_num = 1
                 new_code = f"{sel_key}-Copy"
@@ -1959,7 +2202,7 @@ else:
     st.markdown("---")
 
     # ==============================================================================
-    # 3. LISTING HUB (AUTOMATED PARENT-CHILD + DROPDOWN VALIDATION BEFORE EXPORT)
+    # 3. LISTING HUB (AMAZON, MYNTRA & MEESHO + DROPDOWN VALIDATION BEFORE EXPORT)
     # ==============================================================================
     st.subheader("🚀 List Selected Products")
 
@@ -1968,12 +2211,35 @@ else:
     else:
         st.success(f"Selected **{len(selected_designs)}** product(s): **{', '.join(selected_designs)}**")
 
-        c_plat, c_brand, c_tpl = st.columns([1.5, 2, 2.5])
+        c_plat, c_brand, c_tpl = st.columns([1.6, 2.0, 2.4])
+
+        meesho_subtype = "Kurta with Dupatta & Bottomwear"
+        shared_meesho_product_name = ""
+        shared_meesho_mrp = ""
+        shared_meesho_gst = "5"
+        shared_meesho_hsn = ""
+        shared_meesho_inv = "100"
+        shared_meesho_coo = "India"
+        shared_meesho_mfr_name = "Kurti Villa"
+        shared_meesho_mfr_addr = "3015, Third Floor, The Palladium Mall, Yogi Chowk, Surat, Gujarat - 395010"
+        shared_meesho_mfr_pin = "395010"
+        shared_meesho_pkr_name = "Kurti Villa"
+        shared_meesho_pkr_addr = "3015, Third Floor, The Palladium Mall, Yogi Chowk, Surat, Gujarat - 395010"
+        shared_meesho_pkr_pin = "395010"
+        shared_meesho_desc = ""
 
         with c_plat:
-            marketplace = st.selectbox("Select Target Marketplace", ["Myntra", "Amazon.in"])
-            default_cat = "Kurta Sets" if marketplace == "Myntra" else "KURTA"
-            category_val = st.text_input("Category / Product Type", value=default_cat)
+            marketplace = st.selectbox("Select Target Marketplace", ["Myntra", "Amazon.in", "Meesho"])
+            if marketplace == "Meesho":
+                meesho_subtype = st.selectbox(
+                    "Meesho Template Type",
+                    ["Kurta with Dupatta & Bottomwear", "Kurta with Bottomwear"],
+                    help="Top Bottom Sets can be added next once its template is loaded.",
+                )
+                category_val = meesho_subtype
+            else:
+                default_cat = "Kurta Sets" if marketplace == "Myntra" else "KURTA"
+                category_val = st.text_input("Category / Product Type", value=default_cat)
 
         with c_brand:
             if marketplace == "Myntra":
@@ -1982,12 +2248,15 @@ else:
                     ["KALINI", "MITERA", "PERVAS", "PERABIN"],
                     default=["KALINI", "MITERA", "PERVAS", "PERABIN"],
                 )
-            else:
+            elif marketplace == "Amazon.in":
                 selected_brands = st.multiselect(
                     "Select Brand(s)",
                     ["PERVAS", "PERABIN"],
                     default=["PERVAS"],
                 )
+            else:
+                st.text_input("Meesho Brand", value="Kurti Villa", disabled=True)
+                selected_brands = ["Kurti Villa"]
 
         with c_tpl:
             uploaded_template = st.file_uploader(
@@ -1995,8 +2264,49 @@ else:
                 type=["xlsx", "xlsm"],
             )
 
-        if st.button(f"⚡ Generate {marketplace} Bulk Upload File for {len(selected_designs)} Product(s)", type="primary", use_container_width=True):
-            active_tpl = uploaded_template or (tpl_myn_sidebar if marketplace == "Myntra" else tpl_amz_sidebar)
+        if marketplace == "Meesho":
+            first_prod = db[selected_designs[0]]
+            with st.expander("🛍️ **Meesho Shared Export Settings (Same Across All Rows in This Export)**", expanded=True):
+                m_c1, m_c2, m_c3, m_c4 = st.columns(4)
+                with m_c1:
+                    shared_meesho_product_name = st.text_input(
+                        "Base Product Name (SKU appended at end)",
+                        value=f"Kurti Villa - {first_prod.get('title_core', 'Kurta Set')}",
+                    )
+                    shared_meesho_mrp = st.text_input("Shared MRP", value=str(first_prod.get("mrp", 3999)))
+                with m_c2:
+                    shared_meesho_gst = st.text_input("Shared GST %", value="5")
+                    shared_meesho_hsn = st.text_input("Shared HSN ID", value=str(first_prod.get("hsn", "62114210")))
+                with m_c3:
+                    shared_meesho_inv = st.text_input("Shared Inventory", value="100")
+                    shared_meesho_coo = st.text_input("Country of Origin", value="India")
+                with m_c4:
+                    shared_meesho_mfr_name = st.text_input("Manufacturer Name", value="Kurti Villa")
+                    shared_meesho_pkr_name = st.text_input("Packer Name", value="Kurti Villa")
+
+                m_a1, m_a2, m_a3, m_a4 = st.columns(4)
+                with m_a1:
+                    shared_meesho_mfr_addr = st.text_input("Manufacturer Address", value=shared_meesho_mfr_addr)
+                with m_a2:
+                    shared_meesho_mfr_pin = st.text_input("Manufacturer Pincode", value=shared_meesho_mfr_pin)
+                with m_a3:
+                    shared_meesho_pkr_addr = st.text_input("Packer Address", value=shared_meesho_pkr_addr)
+                with m_a4:
+                    shared_meesho_pkr_pin = st.text_input("Packer Pincode", value=shared_meesho_pkr_pin)
+
+                shared_meesho_desc = st.text_area(
+                    "Shared Meesho Product Description",
+                    value=first_prod.get("description", AMAZON_EXACT_DESCRIPTION),
+                    height=85,
+                )
+
+        if st.button(f"⚡ Generate {marketplace} Bulk Upload File for {len(selected_designs)} Product(s)", type="primary", width="stretch"):
+            if marketplace == "Meesho":
+                active_tpl = uploaded_template or tpl_meesho_sidebar
+            elif marketplace == "Myntra":
+                active_tpl = uploaded_template or tpl_myn_sidebar
+            else:
+                active_tpl = uploaded_template or tpl_amz_sidebar
 
             if not active_tpl:
                 st.error(f"Please upload the {marketplace} template file (here or in the sidebar).")
@@ -2011,7 +2321,11 @@ else:
 
                 wb = openpyxl.load_workbook(active_tpl, keep_vba=keep_vba_flag)
 
-                if marketplace == "Myntra":
+                if marketplace == "Meesho":
+                    ws = _locate_meesho_fill_sheet(wb, meesho_subtype)
+                    header_row = 3
+                    start_row = 5
+                elif marketplace == "Myntra":
                     sheet_name = "Kurta Sets" if "set" in category_val.lower() else "Kurtas"
                     ws = wb[sheet_name] if sheet_name in wb.sheetnames else wb.active
                     header_row = 3
@@ -2028,11 +2342,16 @@ else:
                 for c in range(1, ws.max_column + 1):
                     h_val = ws.cell(row=header_row, column=c).value
                     if h_val:
-                        col_name_clean = str(h_val).strip()
-                        if col_name_clean not in col_map:
-                            col_map[col_name_clean] = []
-                            header_names.append(col_name_clean)
-                        col_map[col_name_clean].append(c)
+                        col_name_clean = (
+                            str(h_val).strip().splitlines()[0].strip()
+                            if marketplace == "Meesho"
+                            else str(h_val).strip()
+                        )
+                        if col_name_clean and not col_name_clean.lower().startswith("fields + description"):
+                            if col_name_clean not in col_map:
+                                col_map[col_name_clean] = []
+                                header_names.append(col_name_clean)
+                            col_map[col_name_clean].append(c)
 
                 def write_cell(row_idx, col_name, value, occurrence=0):
                     if value is None or str(value).strip() == "":
@@ -2057,7 +2376,10 @@ else:
                     colorways = prod.get("color_variants", [{"color_name": "White", "color_map": "White", "images": []}])
                     amz_ovr = {k: ("" if v == BLANK_MARKER else v) for k, v in prod.get("amazon_overrides", {}).items()}
                     myn_ovr = {k: ("" if v == BLANK_MARKER else v) for k, v in prod.get("myntra_overrides", {}).items()}
-                    amz_base_defaults, myn_base_defaults = compute_baseline_template_maps(prod)
+                    meesho_ovr = {k: ("" if v == BLANK_MARKER else v) for k, v in prod.get("meesho_overrides", {}).items()}
+                    amz_base_defaults, myn_base_defaults, meesho_base_defaults = compute_baseline_template_maps(
+                        prod, meesho_subtype=meesho_subtype
+                    )
 
                     raw_fabric = prod.get("fabric", "Pure Cotton")
                     prod_bullets = prod.get("bullet_points", DEFAULT_BULLETS) or DEFAULT_BULLETS
@@ -2102,7 +2424,7 @@ else:
 
                             current_row += 1
 
-                        # CHILD ROWS: LOOP THROUGH EVERY COLORWAY & SIZE
+                        # CHILD / VARIANT ROWS: LOOP THROUGH EVERY COLORWAY & SIZE
                         for cway in colorways:
                             c_name = cway.get("color_name", "White")
                             c_map = cway.get("color_map", c_name)
@@ -2113,7 +2435,63 @@ else:
                                 myntra_size = "XXL" if sz.upper() in ["2XL", "XXL"] else sz
                                 m = prod.get("measurements", {}).get(sz, {})
 
-                                if marketplace == "Myntra":
+                                if marketplace == "Meesho":
+                                    sz_chart = MEESHO_DEFAULT_SIZE_CHART.get(sz.upper(), MEESHO_DEFAULT_SIZE_CHART["M"])
+                                    meesho_var_size = sz_chart["Variation"]
+                                    sku_id = f"{prod.get('design_code')}-{c_name}-{meesho_var_size}"
+                                    style_id = f"{prod.get('design_code')}-{c_name}"
+                                    final_prod_name = f"{shared_meesho_product_name.strip()} - {sku_id}"
+                                    has_dup = "dupatta" in meesho_subtype.lower()
+                                    sp_num = float(prod.get("selling_price", 1499))
+                                    mrp_num = float(shared_meesho_mrp or prod.get("mrp", 3999))
+                                    meesho_price_val = str(int(min(sp_num, mrp_num - 1))) if mrp_num > 1 else str(int(sp_num))
+
+                                    m_row = {
+                                        **meesho_base_defaults,
+                                        **meesho_ovr,
+                                        "Product Name": final_prod_name,
+                                        "Variation": meesho_var_size,
+                                        "Meesho Price": meesho_price_val,
+                                        "MRP": shared_meesho_mrp,
+                                        "GST %": shared_meesho_gst,
+                                        "HSN ID": shared_meesho_hsn,
+                                        "Inventory": shared_meesho_inv,
+                                        "Country of Origin": shared_meesho_coo,
+                                        "Manufacturer Name": shared_meesho_mfr_name,
+                                        "Manufacturer Address": shared_meesho_mfr_addr,
+                                        "Manufacturer Pincode": shared_meesho_mfr_pin,
+                                        "Packer Name": shared_meesho_pkr_name,
+                                        "Packer Address": shared_meesho_pkr_addr,
+                                        "Packer Pincode": shared_meesho_pkr_pin,
+                                        "Kurta Color": c_name,
+                                        "Bottomwear Color": c_name,
+                                        "Dupatta Color": c_name if has_dup else "NA",
+                                        "Product ID / Style ID": style_id,
+                                        "SKU ID": sku_id,
+                                        "Brand Name": "Kurti Villa",
+                                        "Brand": "Kurti Villa",
+                                        "Group ID": f"Group {group_id_counter:02d}",
+                                        "Product Description": shared_meesho_desc,
+                                        "Bottom Length Size": sz_chart["Bottom Length Size"],
+                                        "Bottom Waist Size": sz_chart["Bottom Waist Size"],
+                                        "Bottom Hip Size": sz_chart["Bottom Hip Size"],
+                                        "Bust Size": sz_chart["Bust Size"],
+                                        "Kurta Length Size": sz_chart["Kurta Length Size"],
+                                        "Top Length Size": sz_chart["Top Length Size"],
+                                        "Kurta Waist Size": sz_chart["Kurta Waist Size"],
+                                        "Kurta Hip Size": sz_chart["Kurta Hip Size"],
+                                        "Shoulder Size": sz_chart["Shoulder Size"],
+                                        "Dupatta Length Size": sz_chart["Dupatta Length Size"] if has_dup else "",
+                                    }
+
+                                    for col_name, val in m_row.items():
+                                        write_cell(current_row, col_name, val)
+
+                                    img_cols_meesho = ["Image 1 (Front)", "Image 2", "Image 3", "Image 4"]
+                                    for i_idx, img_url in enumerate(c_imgs[:4]):
+                                        write_cell(current_row, img_cols_meesho[i_idx], img_url)
+
+                                elif marketplace == "Myntra":
                                     sku = f"{brand}-P-{prod.get('design_code')}-{c_name}-{myntra_size}"
                                     art_num = f"{brand}-P-{prod.get('design_code')}-{c_name}"
                                     display_name = f"{brand} {c_name} {prod.get('title_core', '')}"
@@ -2193,7 +2571,6 @@ else:
                                 current_row += 1
                             group_id_counter += 1
 
-                # Validate and snap all written values against template dropdowns before saving
                 dropdown_fixes = sanitize_workbook_against_dropdowns(
                     wb=wb,
                     ws=ws,
@@ -2225,11 +2602,11 @@ else:
             fixes_list = gen.get("dropdown_fixes", [])
             if fixes_list:
                 with st.expander(f"🛡️ Pre-Export Dropdown Validation: Auto-snapped {len(fixes_list)} cell(s) to valid template options", expanded=True):
-                    st.dataframe(pd.DataFrame(fixes_list), hide_index=True, use_container_width=True)
+                    st.dataframe(pd.DataFrame(fixes_list), hide_index=True, width="stretch")
             st.download_button(
                 label=f"📥 Download Bulk Upload Sheet ({gen['marketplace']})",
                 data=gen["data"],
                 file_name=gen["filename"],
                 mime=gen["mime"],
-                use_container_width=True,
+                width="stretch",
             )
