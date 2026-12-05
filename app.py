@@ -1155,19 +1155,19 @@ with st.sidebar:
     model_choice = st.selectbox(
         "Gemini Vision Model",
         [
-            "gemini-2.5-flash",
-            "gemini-2.5-pro",
-            "gemini-2.0-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-3.8-flash",
+            "gemini-4-hydrogen",
             "Custom Model ID...",
         ],
         index=0,
-        help="Supports structured Pydantic schemas + 2-pass visual verification.",
+        help="Supports multimodal vision + structured JSON outputs.",
     )
     if model_choice == "Custom Model ID...":
-        gemini_model = st.text_input("Enter Custom Model ID", value="gemini-2.5-flash")
+        gemini_model = st.text_input("Enter Custom Model ID", value="gemini-3.5-flash-lite")
     else:
         gemini_model = model_choice
-
+        
     st.markdown("---")
     st.subheader("📑 Load Master Templates")
     st.caption("Upload your Amazon & Myntra templates here so the Review Screen's Advanced section can display and prefill every field and dropdown.")
