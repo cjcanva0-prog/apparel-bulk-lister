@@ -3028,5 +3028,127 @@
     ],
     "amazon_overrides": {},
     "myntra_overrides": {}
+  },
+  "Priya": {
+    "design_code": "Priya",
+    "title_core": "Embroidered Pure Cotton Kurta with Pants",
+    "fabric": "Pure Cotton",
+    "top_pattern": "Embroidered",
+    "print_type": "Solid",
+    "neck": "V-Neck",
+    "sleeve_length": "Three-Quarter Sleeves",
+    "shape": "Straight",
+    "top_length": "Short / Hip Length",
+    "weave": "Regular",
+    "wash_care": "Hand Wash",
+    "occasion": "Casual",
+    "mrp": 3999,
+    "selling_price": 3999,
+    "hsn": "62114210",
+    "package_contains": "1 Kurta, 1 Pant",
+    "sizes": [
+      "S",
+      "M",
+      "L",
+      "XL"
+    ],
+    "description": "Upgrade your everyday ethnic wardrobe with this stunning white pure cotton kurta set featuring contrasting black embroidery. The short-length straight kurta showcases delicate leaf bootis scattered across the front and is finished with an exquisite scalloped floral hemline and chic V-neckline. Paired with matching pants adorned with intricate scalloped floral embroidery at the hems, this set offers a seamless blend of modern style and traditional comfort. Crafted from breathable cotton fabric, it ensures all-day ease whether you are heading to work or a casual outing. Complete the look with minimalist accessories and block heels for an effortlessly elegant ensemble.",
+    "bullet_points": [
+      "Crafted from premium quality pure cotton fabric offering supreme breathability and comfort for all-day wear.",
+      "Features an elegant V-neckline paired with 3/4 length sleeves for a graceful, classic silhouette.",
+      "Showcases intricate black contrasting leaf bootis and a striking scalloped floral embroidered hem on both the kurta and pants.",
+      "Includes a short straight hip-length kurta and matching embroidered pants, making it ideal for casual wear, daily wear, and work.",
+      "Easy to maintain with simple hand wash care to keep the detailed embroidery looking vibrant and fresh."
+    ],
+    "field_confidences": {
+      "fabric": {
+        "confidence": 0.95,
+        "reason": "Fabric texture matches pure cotton as stated in notes."
+      },
+      "top_pattern": {
+        "confidence": 0.98,
+        "reason": "Clear black embroidered motifs and scalloped borders visible on the white fabric."
+      },
+      "print_type": {
+        "confidence": 0.9,
+        "reason": "Solid base fabric with embroidery rather than printed patterns."
+      },
+      "neck": {
+        "confidence": 0.95,
+        "reason": "Mandarin collar style merging cleanly into a V-neck opening."
+      },
+      "sleeve_length": {
+        "confidence": 0.98,
+        "reason": "Sleeves extend past the elbow, matching three-quarter length."
+      },
+      "shape": {
+        "confidence": 0.95,
+        "reason": "Kurta falls in a straight silhouette."
+      },
+      "top_length": {
+        "confidence": 0.95,
+        "reason": "Kurta length is hip-length, approximately 29 inches."
+      },
+      "wash_care": {
+        "confidence": 0.8,
+        "reason": "Standard recommended care for cotton embroidered garments."
+      },
+      "occasion": {
+        "confidence": 0.9,
+        "reason": "Versatile daily and casual wear design."
+      },
+      "package_contains": {
+        "confidence": 0.98,
+        "reason": "Set includes matching embroidered pants."
+      }
+    },
+    "net_qty": 1,
+    "measurements": {
+      "S": {
+        "Across Shoulder": 14.0,
+        "Bust": 36.0,
+        "Chest": 36.0,
+        "Front Length": 29.0,
+        "Hips": 34.0,
+        "Waist": 30.0,
+        "Inseam Length": 25.0
+      },
+      "M": {
+        "Across Shoulder": 14.5,
+        "Bust": 38.0,
+        "Chest": 38.0,
+        "Front Length": 29.0,
+        "Hips": 36.0,
+        "Waist": 32.0,
+        "Inseam Length": 24.8
+      },
+      "L": {
+        "Across Shoulder": 15.0,
+        "Bust": 40.0,
+        "Chest": 40.0,
+        "Front Length": 29.0,
+        "Hips": 38.0,
+        "Waist": 34.0,
+        "Inseam Length": 24.3
+      },
+      "XL": {
+        "Across Shoulder": 15.5,
+        "Bust": 42.0,
+        "Chest": 42.0,
+        "Front Length": 29.0,
+        "Hips": 40.0,
+        "Waist": 36.0,
+        "Inseam Length": 23.8
+      }
+    },
+    "color_variants": [
+      {
+        "color_name": "White",
+        "color_map": "White",
+        "images": []
+      }
+    ],
+    "amazon_overrides": {},
+    "myntra_overrides": {}
   }
 }
