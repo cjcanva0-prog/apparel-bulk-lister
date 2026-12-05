@@ -466,6 +466,161 @@ def match_value_to_list(val: str, options: list, default_val: str = "") -> str:
 
 
 # ==============================================================================
+# PRE-EXPORT TEMPLATE DROPDOWN VALIDATOR & NEAREST-MATCH SANITIZER
+# ==============================================================================
+DOMAIN_DROPDOWN_FALLBACKS = {
+    "occasion": ["Daily", "Ethnic", "Festive", "Party", "Casual"],
+    "weave type": ["Machine Weave", "Handloom", "Knitted", "NA"],
+    "top pattern": ["Printed", "Embroidered", "Solid", "Self Design", "Woven Design"],
+    "bottom pattern": ["Solid", "Printed", "Embroidered", "Self Design", "NA"],
+    "wash care": ["Hand Wash", "Machine Wash", "Dry Clean"],
+}
+
+
+def extract_column_allowed_options(wb, ws, header_row, product_type="KURTA"):
+    """Collects allowed dropdown lists per header name from data validations and master/lookup sheets."""
+    col_to_header = {}
+    header_options = {}
+
+    for col in range(1, ws.max_column + 1):
+        val = ws.cell(row=header_row, column=col).value
+        if val is not None and str(val).strip() != "":
+            h_name = str(val).strip()
+            col_to_header[col] = h_name
+            header_options.setdefault(h_name, [])
+
+    # 1) Worksheet data validations (e.g., Amazon Template sheet)
+    if ws.data_validations and ws.data_validations.dataValidation:
+        for dv in ws.data_validations.dataValidation:
+            if dv.type == "list" and dv.formula1:
+                opts = resolve_excel_range(wb, dv.formula1, product_type)
+                if opts:
+                    for cell_range in dv.sqref.ranges:
+                        for c_idx in range(cell_range.min_col, cell_range.max_col + 1):
+                            h_name = col_to_header.get(c_idx)
+                            if h_name and not header_options[h_name]:
+                                header_options[h_name] = list(dict.fromkeys(opts))
+
+    # 2) Master / validation sheets (e.g., Myntra hidden 'masterdata' sheet)
+    for sname in wb.sheetnames:
+        if sname == ws.title:
+            continue
+        if any(w in sname.lower() for w in ["master", "valid", "drop", "value", "lookup"]):
+            m_ws = wb[sname]
+            for m_col in range(1, m_ws.max_column + 1):
+                vals = [
+                    str(m_ws.cell(r, m_col).value).strip()
+                    for r in range(2, m_ws.max_row + 1)
+                    if m_ws.cell(r, m_col).value is not None and str(m_ws.cell(r, m_col).value).strip() != ""
+                ]
+                if not vals:
+                    continue
+                unique_vals = list(dict.fromkeys(vals))
+                md_hdr = str(m_ws.cell(1, m_col).value or "").strip()
+
+                for h_name, existing_opts in header_options.items():
+                    if existing_opts:
+                        continue
+                    h_low = h_name.lower()
+                    matched = False
+                    if md_hdr and md_hdr.lower() == h_low:
+                        matched = True
+                    elif h_low in DOMAIN_DROPDOWN_FALLBACKS:
+                        overlap = len(
+                            set(v.lower() for v in unique_vals)
+                            & set(x.lower() for x in DOMAIN_DROPDOWN_FALLBACKS[h_low])
+                        )
+                        if overlap >= 1:
+                            matched = True
+                    if matched:
+                        header_options[h_name] = unique_vals
+
+    return {k: v for k, v in header_options.items() if v}
+
+
+def find_nearest_dropdown_value(raw_val, allowed_options, field_hint=""):
+    """Returns exact or nearest valid value from allowed_options, or None if no safe match exists."""
+    if not allowed_options:
+        return raw_val
+    val_str = str(raw_val).strip()
+    if not val_str:
+        return raw_val
+
+    # Exact match
+    if val_str in allowed_options:
+        return val_str
+
+    # Case-insensitive match
+    lower_map = {opt.lower(): opt for opt in allowed_options}
+    if val_str.lower() in lower_map:
+        return lower_map[val_str.lower()]
+
+    # Domain-specific candidate fallbacks (e.g., Casual -> Daily/Ethnic, Regular -> Machine Weave)
+    hint_key = str(field_hint).strip().lower()
+    for cand in DOMAIN_DROPDOWN_FALLBACKS.get(hint_key, []):
+        if cand in allowed_options:
+            if hint_key == "occasion" and val_str.lower() in {"casual", "everyday", "work"}:
+                return cand
+            if hint_key == "weave type" and val_str.lower() in {"regular", "normal", "standard"}:
+                return cand
+
+    # Fuzzy match against allowed options
+    best = process.extractOne(val_str, allowed_options, scorer=fuzz.WRatio)
+    if best and best[1] >= 65:
+        return best[0]
+
+    best_sort = process.extractOne(val_str, allowed_options, scorer=fuzz.token_sort_ratio)
+    if best_sort and best_sort[1] >= 65:
+        return best_sort[0]
+
+    for fallback_tok in ("NA", "Other"):
+        if fallback_tok in allowed_options:
+            return fallback_tok
+
+    return None
+
+
+def sanitize_workbook_against_dropdowns(wb, ws, header_row, start_row, end_row, product_type="KURTA"):
+    """Validates and snaps all generated rows against allowed dropdown options before export."""
+    col_options = {}
+    col_headers = {}
+    header_to_opts = extract_column_allowed_options(wb, ws, header_row, product_type=product_type)
+
+    for col in range(1, ws.max_column + 1):
+        h_val = ws.cell(row=header_row, column=col).value
+        if h_val is not None:
+            h_name = str(h_val).strip()
+            col_headers[col] = h_name
+            if h_name in header_to_opts:
+                col_options[col] = header_to_opts[h_name]
+
+    fixes = []
+    for r in range(start_row, end_row + 1):
+        for col, allowed_opts in col_options.items():
+            cell_val = ws.cell(row=r, column=col).value
+            if cell_val is None or str(cell_val).strip() == "":
+                continue
+            snapped = find_nearest_dropdown_value(cell_val, allowed_opts, field_hint=col_headers.get(col, ""))
+            if snapped is not None and str(snapped) != str(cell_val):
+                ws.cell(row=r, column=col).value = snapped
+                fixes.append({
+                    "Row": r,
+                    "Column": col_headers.get(col, f"Col {col}"),
+                    "Original": str(cell_val),
+                    "Snapped To": str(snapped),
+                })
+            elif snapped is None:
+                ws.cell(row=r, column=col).value = None
+                fixes.append({
+                    "Row": r,
+                    "Column": col_headers.get(col, f"Col {col}"),
+                    "Original": str(cell_val),
+                    "Snapped To": "<Cleared: No valid dropdown match>",
+                })
+    return fixes
+
+
+# ==============================================================================
 # ONE-WAY REACTIVE CASCADE: CORE ATTRIBUTES -> AMAZON & MYNTRA TABS
 # ==============================================================================
 def compute_baseline_template_maps(core_dict):
@@ -914,19 +1069,19 @@ def run_gemini_two_pass_analysis(api_key, model_name, raw_text, images, amz_sche
     {raw_text if raw_text else "No text file found. Infer all details from the archive name and product images."}
 
     BASE CATALOG DROPDOWN OPTIONS:
-    - fabrics: {DROPDOWNS['fabrics'][:-1]}
-    - top_patterns: {DROPDOWNS['top_patterns'][:-1]}
-    - print_types: {DROPDOWNS['print_types'][:-1]}
-    - neck_styles: {DROPDOWNS['neck_styles'][:-1]}
-    - sleeve_lengths: {DROPDOWNS['sleeve_lengths'][:-1]}
-    - shapes: {DROPDOWNS['shapes'][:-1]}
-    - top_lengths: {DROPDOWNS['top_lengths'][:-1]}
-    - weave_types: {DROPDOWNS['weave_types'][:-1]}
-    - wash_cares: {DROPDOWNS['wash_cares'][:-1]}
-    - occasions: {DROPDOWNS['occasions'][:-1]}
-    - packages: {DROPDOWNS['packages'][:-1]}
-    - colors: {DROPDOWNS['colors'][:-1]}
-    - amazon_color_maps: {DROPDOWNS['amazon_color_maps']}
+- fabrics: {DROPDOWNS['fabrics'][:-1]}
+- top_patterns: {DROPDOWNS['top_patterns'][:-1]}
+- print_types: {DROPDOWNS['print_types'][:-1]}
+- neck_styles: {DROPDOWNS['neck_styles'][:-1]}
+- sleeve_lengths: {DROPDOWNS['sleeve_lengths'][:-1]}
+- shapes: {DROPDOWNS['shapes'][:-1]}
+- top_lengths: {DROPDOWNS['top_lengths'][:-1]}
+- weave_types: {DROPDOWNS['weave_types'][:-1]}
+- wash_cares: {DROPDOWNS['wash_cares'][:-1]}
+- occasions: {DROPDOWNS['occasions'][:-1]}
+- packages: {DROPDOWNS['packages'][:-1]}
+- colors: {DROPDOWNS['colors'][:-1]}
+- amazon_color_maps: {DROPDOWNS['amazon_color_maps']}
 
     AMAZON TEMPLATE FIELDS & ALLOWED DROPDOWNS:
     {json.dumps(amz_fields_spec) if amz_fields_spec else "No custom Amazon template loaded."}
@@ -935,11 +1090,11 @@ def run_gemini_two_pass_analysis(api_key, model_name, raw_text, images, amz_sche
     {json.dumps(myn_fields_spec) if myn_fields_spec else "No custom Myntra template loaded."}
 
     CRITICAL INSTRUCTIONS:
-    1. Extract 'design_code' from SKU/Design name in text or archive filename (cleanly formatted, e.g., 'Bansari').
-    2. Identify ALL distinct color variants shown across the uploaded images in 'detected_colors'.
-    3. Write a UNIQUE, specific 'title_core', 'description', and 4-5 'bullet_points' tailored to the exact visual details in the photos (mention specific embroidery/print placement, neckline, border details, pant/dupatta styling, and occasion).
-    4. Provide realistic confidence scores (0.0 to 1.0) in 'field_confidences' for each core attribute. If an attribute is occluded, ambiguous in the photo, or missing from notes (e.g., fabric or wash_care when no text notes exist), set confidence < 0.75.
-    5. Populate 'amazon_overrides' and 'myntra_overrides' for any additional template columns loaded (do NOT override Generic Keywords or styleNote).
+1. Extract 'design_code' from SKU/Design name in text or archive filename (cleanly formatted, e.g., 'Bansari').
+2. Identify ALL distinct color variants shown across the uploaded images in 'detected_colors'.
+3. Write a UNIQUE, specific 'title_core', 'description', and 4-5 'bullet_points' tailored to the exact visual details in the photos (mention specific embroidery/print placement, neckline, border details, pant/dupatta styling, and occasion).
+4. Provide realistic confidence scores (0.0 to 1.0) in 'field_confidences' for each core attribute. If an attribute is occluded, ambiguous in the photo, or missing from notes (e.g., fabric or wash_care when no text notes exist), set confidence < 0.75.
+5. Populate 'amazon_overrides' and 'myntra_overrides' for any additional template columns loaded (do NOT override Generic Keywords or styleNote).
     """
 
     resp1 = client.models.generate_content(
@@ -1021,23 +1176,23 @@ def run_gemini_two_pass_analysis(api_key, model_name, raw_text, images, amz_sche
         {json.dumps(pass1_summary_for_verify, indent=2)}
 
         ALLOWED DROPDOWN VALUES:
-        - fabrics: {DROPDOWNS['fabrics'][:-1]}
-        - top_patterns: {DROPDOWNS['top_patterns'][:-1]}
-        - print_types: {DROPDOWNS['print_types'][:-1]}
-        - neck_styles: {DROPDOWNS['neck_styles'][:-1]}
-        - sleeve_lengths: {DROPDOWNS['sleeve_lengths'][:-1]}
-        - shapes: {DROPDOWNS['shapes'][:-1]}
-        - top_lengths: {DROPDOWNS['top_lengths'][:-1]}
-        - packages: {DROPDOWNS['packages'][:-1]}
-        - occasions: {DROPDOWNS['occasions'][:-1]}
+- fabrics: {DROPDOWNS['fabrics'][:-1]}
+- top_patterns: {DROPDOWNS['top_patterns'][:-1]}
+- print_types: {DROPDOWNS['print_types'][:-1]}
+- neck_styles: {DROPDOWNS['neck_styles'][:-1]}
+- sleeve_lengths: {DROPDOWNS['sleeve_lengths'][:-1]}
+- shapes: {DROPDOWNS['shapes'][:-1]}
+- top_lengths: {DROPDOWNS['top_lengths'][:-1]}
+- packages: {DROPDOWNS['packages'][:-1]}
+- occasions: {DROPDOWNS['occasions'][:-1]}
 
         AUDIT CHECKLIST:
-        1. Look closely at the neckline (e.g. V-Neck vs Round Neck vs Keyhole Neck vs Mandarin Collar).
-        2. Check sleeve length (Sleeveless vs Short vs Three-Quarter vs Long Sleeves).
-        3. Check if a Dupatta or Bottom (Pant/Palazzo/Sharara) is actually visible in the photos or mentioned in notes: '{raw_text[:300]}'.
-        4. Check whether the garment surface has actual embroidery/sequin work ('Embroidered') or flat print ('Printed').
-        5. Check silhouette ('Straight' vs 'A-Line' vs 'Anarkali' vs 'Flared') and length ('Short / Hip Length' vs 'Knee Length' vs 'Calf Length').
-        6. For every audited field, return the verified_value, an honest confidence score (0.0 to 1.0 - lower it below 0.75 if hard to tell from the image), and a brief verification_note.
+1. Look closely at the neckline (e.g. V-Neck vs Round Neck vs Keyhole Neck vs Mandarin Collar).
+2. Check sleeve length (Sleeveless vs Short vs Three-Quarter vs Long Sleeves).
+3. Check if a Dupatta or Bottom (Pant/Palazzo/Sharara) is actually visible in the photos or mentioned in notes: '{raw_text[:300]}'.
+4. Check whether the garment surface has actual embroidery/sequin work ('Embroidered') or flat print ('Printed').
+5. Check silhouette ('Straight' vs 'A-Line' vs 'Anarkali' vs 'Flared') and length ('Short / Hip Length' vs 'Knee Length' vs 'Calf Length').
+6. For every audited field, return the verified_value, an honest confidence score (0.0 to 1.0 - lower it below 0.75 if hard to tell from the image), and a brief verification_note.
         """
         try:
             resp2 = client.models.generate_content(
@@ -1804,7 +1959,7 @@ else:
     st.markdown("---")
 
     # ==============================================================================
-    # 3. LISTING HUB (AUTOMATED PARENT-CHILD + GRANULAR OVERRIDE INJECTION)
+    # 3. LISTING HUB (AUTOMATED PARENT-CHILD + DROPDOWN VALIDATION BEFORE EXPORT)
     # ==============================================================================
     st.subheader("🚀 List Selected Products")
 
@@ -2029,7 +2184,7 @@ else:
 
                                     if c_imgs:
                                         write_cell(current_row, "Main Image URL", c_imgs[0])
-                                        for i_idx, img_url in enumerate(first_c_imgs[1:8] if not c_imgs else c_imgs[1:8]):
+                                        for i_idx, img_url in enumerate(c_imgs[1:8]):
                                             write_cell(current_row, "Other Image URL", img_url, occurrence=i_idx)
 
                                     for b_idx, b_text in enumerate(prod_bullets[:5]):
@@ -2037,6 +2192,16 @@ else:
 
                                 current_row += 1
                             group_id_counter += 1
+
+                # Validate and snap all written values against template dropdowns before saving
+                dropdown_fixes = sanitize_workbook_against_dropdowns(
+                    wb=wb,
+                    ws=ws,
+                    header_row=header_row,
+                    start_row=start_row,
+                    end_row=current_row - 1,
+                    product_type=category_val.upper(),
+                )
 
                 output = io.BytesIO()
                 wb.save(output)
@@ -2051,11 +2216,16 @@ else:
                     "designs_count": len(selected_designs),
                     "brands_count": len(selected_brands),
                     "marketplace": marketplace,
+                    "dropdown_fixes": dropdown_fixes,
                 }
 
         if "generated_file" in st.session_state:
             gen = st.session_state["generated_file"]
             st.success(f"🎉 Generated {gen['rows']} total rows across {gen['designs_count']} style(s) and {gen['brands_count']} brand(s)!")
+            fixes_list = gen.get("dropdown_fixes", [])
+            if fixes_list:
+                with st.expander(f"🛡️ Pre-Export Dropdown Validation: Auto-snapped {len(fixes_list)} cell(s) to valid template options", expanded=True):
+                    st.dataframe(pd.DataFrame(fixes_list), hide_index=True, use_container_width=True)
             st.download_button(
                 label=f"📥 Download Bulk Upload Sheet ({gen['marketplace']})",
                 data=gen["data"],
